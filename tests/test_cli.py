@@ -45,7 +45,7 @@ from dokimi.k8s.ownership import (
     ownership_labels,
 )
 from dokimi.k8s.port_forward import PortRelay
-from dokimi.k8s.resources import CONFIG_MAP, DAEMON_SET, DEPLOYMENT, JOB, POD
+from dokimi.k8s.resources import CONFIG_MAP, DAEMON_SET, DEPLOYMENT, JOB, POD, SERVICE_ACCOUNT
 from dokimi.measurement import Measurement
 from dokimi.metrics.prometheus import PrometheusClient, Response
 from dokimi.model import Comparison, Criterion, Metric, Unit
@@ -84,6 +84,8 @@ def _released_build(monkeypatch: pytest.MonkeyPatch) -> None:
     # And a cluster name, which has no default either: on the submitter's side
     # as an installation override, and in the Job as what submit wrote.
     monkeypatch.setenv("DOKIMI_CLUSTER", "test-cluster")
+    # The service account has a default; the machine running the tests must not change it.
+    monkeypatch.delenv("DOKIMI_SERVICE_ACCOUNT", raising=False)
     monkeypatch.setattr(images, "ORCHESTRATOR_IMAGE_DIGEST", DIGEST)
     monkeypatch.setattr(_image_digest, "IPERF2_IMAGE_DIGEST", DIGEST)
     for component in COMPONENTS.values():
@@ -288,6 +290,112 @@ def test_submit_creates_the_run_and_streams_it(
     assert f"submitted run {RUN_ID}" in captured.err
 
 
+def test_without_a_flag_the_job_runs_as_dokimi(
+    cluster: FakeCluster, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["submit", str(EXAMPLE), "--run-id", RUN_ID]) == ExitCode.PASS
+
+    (job,) = (each for each in cluster.created if each["kind"] == "Job")
+    assert job["spec"]["template"]["spec"]["serviceAccountName"] == "dokimi"
+    # Installed already, so nothing is said about it.
+    assert "installed" not in capsys.readouterr().err
+
+
+def test_the_service_account_variable_and_flag_reach_the_job(
+    cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DOKIMI_SERVICE_ACCOUNT", "runner")
+    cluster.store.preexisting(SERVICE_ACCOUNT, "dokimi-iperf2", {"metadata": {"name": "runner"}})
+    cluster.store.preexisting(SERVICE_ACCOUNT, "dokimi-iperf2", {"metadata": {"name": "ci"}})
+
+    assert main(["submit", str(EXAMPLE), "--no-follow"]) == ExitCode.PASS
+    assert main(["submit", str(EXAMPLE), "--no-follow", "--service-account", "ci"]) == 0
+
+    accounts = [
+        each["spec"]["template"]["spec"]["serviceAccountName"]
+        for each in cluster.created
+        if each["kind"] == "Job"
+    ]
+    assert accounts == ["runner", "ci"]
+
+
+def test_the_dry_run_shows_the_service_account_and_where_it_came_from(
+    no_cluster: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["submit", str(EXAMPLE), "--dry-run"]) == ExitCode.PASS
+    assert "Service account  dokimi (default)\n" in capsys.readouterr().err
+
+    monkeypatch.setenv("DOKIMI_SERVICE_ACCOUNT", "runner")
+    assert main(["submit", str(EXAMPLE), "--dry-run"]) == ExitCode.PASS
+    assert "Service account  runner (installation-override)\n" in capsys.readouterr().err
+
+    assert main(["submit", str(EXAMPLE), "--dry-run", "--service-account", "ci"]) == 0
+    assert "Service account  ci (run-override)\n" in capsys.readouterr().err
+
+
+def test_a_first_submit_installs_dokimi_and_says_so(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeCluster(installed=False)
+    monkeypatch.setattr(commands, "connect", lambda **_kwargs: fake)
+
+    assert main(["submit", str(EXAMPLE), "--run-id", RUN_ID]) == ExitCode.PASS
+
+    assert fake.store.exists(SERVICE_ACCOUNT, "dokimi-iperf2", "dokimi")
+    err = capsys.readouterr().err
+    assert "service account dokimi was missing, so dokimi installed itself" in err
+    assert "Namespace/dokimi-iperf2, Namespace/dokimi, ServiceAccount/dokimi" in err
+    # Installed first, then submitted.
+    assert err.index("installed itself") < err.index(f"submitted run {RUN_ID}")
+
+
+def test_a_missing_account_of_your_own_is_refused_before_anything_is_submitted(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeCluster(installed=False)
+    monkeypatch.setattr(commands, "connect", lambda **_kwargs: fake)
+
+    code = main(["submit", str(EXAMPLE), "--service-account", "runner"])
+
+    assert code == ExitCode.PREFLIGHT_FAILURE
+    assert fake.created == []
+    assert fake.store.created == []
+    assert "cluster not ready (installation): service account 'runner'" in (capsys.readouterr().err)
+
+
+def test_an_install_that_is_refused_is_a_cluster_that_is_not_ready(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeCluster(installed=False)
+    fake.store.forbidden.add("Namespace")
+    monkeypatch.setattr(commands, "connect", lambda **_kwargs: fake)
+
+    assert main(["submit", str(EXAMPLE)]) == ExitCode.PREFLIGHT_FAILURE
+    assert fake.created == []
+    assert "Ask a cluster administrator to apply it once" in capsys.readouterr().err
+
+
+def test_a_preflight_installs_dokimi_too(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A preflight is a run, so it needs the same account.
+    fake = FakeCluster(installed=False)
+    monkeypatch.setattr(commands, "connect", lambda **_kwargs: fake)
+
+    main(["preflight", str(EXAMPLE), "--no-follow"])
+
+    assert fake.store.exists(SERVICE_ACCOUNT, "dokimi-iperf2", "dokimi")
+
+
+def test_an_account_that_may_not_be_read_is_submitted_with_a_warning(
+    cluster: FakeCluster, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cluster.store.forbidden.add("ServiceAccount")
+
+    assert main(["submit", str(EXAMPLE), "--no-follow"]) == ExitCode.PASS
+    assert "could not check that service account dokimi exists" in capsys.readouterr().err
+
+
 def test_submit_propagates_the_runs_verdict(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -306,6 +414,11 @@ def test_no_follow_returns_immediately_with_a_way_back(
 
 
 def test_submit_honours_the_namespace_override(cluster: FakeCluster) -> None:
+    # Set up by hand, with its own copy of the service account: dokimi installs only its
+    # default namespace.
+    cluster.store.namespaces.add("somewhere-else")
+    cluster.store.preexisting(SERVICE_ACCOUNT, "somewhere-else", {"metadata": {"name": "dokimi"}})
+
     main(["submit", str(EXAMPLE), "--namespace", "somewhere-else"])
 
     assert {manifest["metadata"]["namespace"] for manifest in cluster.created} == {"somewhere-else"}
@@ -1104,7 +1217,7 @@ def test_the_cluster_flag_reaches_the_job_and_the_dry_run(
     assert main(["submit", str(EXAMPLE), "--dry-run", "--cluster", "lab-fra-1"]) == 0
     captured = capsys.readouterr()
 
-    assert "Cluster    lab-fra-1" in captured.err
+    assert "Cluster          lab-fra-1" in captured.err
     assert "name: DOKIMI_CLUSTER\n" in captured.out
     assert "value: lab-fra-1\n" in captured.out
     assert "value: test-cluster\n" not in captured.out

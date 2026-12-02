@@ -5,12 +5,12 @@ three things no unit test can: the exit code the run came to, what reached the s
 results directory, and what the run left in the cluster. Nothing here is faked. It is where
 the pieces the test suite checks one at a time have to work together.
 
-Run it against a cluster with dokimi's RBAC applied and at least two schedulable workers,
-with the environment ``test-env.sh images`` prints, the images and the cluster's name:
+Run it against a cluster with at least two schedulable workers, with the environment
+``test-env.sh images`` prints, the images and the cluster's name. The first run installs
+dokimi's RBAC if it is missing, as a user's first submit does:
 
     test-env/test-env.sh up kind-kindnet
     out=$(test-env/test-env.sh images) && eval "$out"
-    kubectl apply -f deploy/rbac.yaml
     uv run python test-env/acceptance.py
 
 It prints one line per check and exits 0 only if every check passed. Every run it starts
@@ -42,7 +42,6 @@ from dokimi.k8s.ownership import PROMETHEUS_COMPONENT
 
 #: The namespace the iperf2 test type runs in, as the CLI derives it.
 NAMESPACE = "dokimi-iperf2"
-SERVICE_ACCOUNT = "dokimi"
 #: A test pair's UDP target, and how long it sends: little and short, since only the
 #: orchestration is under test.
 BANDWIDTH = "10M"
@@ -224,9 +223,7 @@ class Acceptance:
     ) -> Result:
         """Write a definition and submit it, following the run to its end."""
         path = self.write(name, criteria, target=target)
-        return self.dokimi(
-            "submit", str(path), "--service-account", SERVICE_ACCOUNT, cwd=path.parent
-        )
+        return self.dokimi("submit", str(path), cwd=path.parent)
 
     def reports(self, name: str, run_id: str) -> Path:
         return self.work / name / "results" / run_id
@@ -445,8 +442,6 @@ def reattach(a: Acceptance) -> None:
             "dokimi.cli.main",
             "submit",
             str(path),
-            "--service-account",
-            SERVICE_ACCOUNT,
         ],
         cwd=path.parent,
         stdout=subprocess.PIPE,
@@ -497,9 +492,7 @@ def concurrent(a: Acceptance) -> None:
     processes = []
     for name in ("concurrent-a", "concurrent-b"):
         path = a.write(name, PASSING)
-        processes.append(
-            a.started("submit", str(path), "--service-account", SERVICE_ACCOUNT, cwd=path.parent)
-        )
+        processes.append(a.started("submit", str(path), cwd=path.parent))
     results = [a.finished(process) for process in processes]
     a.check(
         sorted(r.exit_code for r in results) == [0, 4],
@@ -525,6 +518,7 @@ SUBMITTER_RULES = (
     ("batch", "jobs", ("create", "list", "delete")),
     ("", "pods", ("get", "list")),
     ("", "pods/log", ("get",)),
+    ("", "serviceaccounts", ("get",)),
 )
 SUBMITTER = "dokimi-acceptance-submitter"
 
@@ -588,8 +582,6 @@ def namespaced_submitter(a: Acceptance) -> None:
         result = a.dokimi(
             "submit",
             str(path),
-            "--service-account",
-            SERVICE_ACCOUNT,
             "--kubeconfig",
             str(kubeconfig),
             cwd=path.parent,
