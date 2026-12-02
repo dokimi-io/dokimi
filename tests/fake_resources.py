@@ -4,6 +4,9 @@ It reproduces the API-server behaviour the safety rules depend on, and nothing e
 ``create`` is atomic and fails on a taken name, ``replace`` and ``delete`` honour
 ``resourceVersion`` and uid preconditions, label selectors are evaluated server-side, and
 all of it is serialised by one lock so concurrent callers race the way real ones do.
+
+Cluster-scoped kinds are stored under the namespace ``""``, and creating a Namespace makes
+it one that namespaced objects can be created in.
 """
 
 from __future__ import annotations
@@ -15,9 +18,11 @@ import uuid
 from collections.abc import Callable
 
 from dokimi.k8s.resources import (
+    NAMESPACE,
     AlreadyExistsError,
     ClusterError,
     ConflictError,
+    ForbiddenError,
     Kind,
     Manifest,
     NotFoundError,
@@ -44,18 +49,25 @@ class FakeResources:
         self.deleted: list[tuple[str, str, str]] = []
         #: Refuse every delete, as a missing RBAC grant would.
         self.fail_deleting = False
+        #: Kinds, by name, whose creates and reads are refused with 403, as a missing RBAC
+        #: grant would refuse them.
+        self.forbidden: set[str] = set()
 
     # -- ResourceClient -------------------------------------------------------------------
 
     def create(self, kind: Kind, namespace: str, body: Manifest) -> Manifest:
         if self.before_create is not None:
             self.before_create(kind, namespace, body)
+        self._refuse_if_forbidden(kind)
         with self._lock:
-            if namespace not in self.namespaces:
+            if not kind.namespaced:
+                namespace = ""
+            elif namespace not in self.namespaces:
                 raise NotFoundError(f"namespaces {namespace!r} not found")
             stored = copy.deepcopy(body)
             metadata = stored.setdefault("metadata", {})
-            metadata["namespace"] = namespace
+            if kind.namespaced:
+                metadata["namespace"] = namespace
             key = (kind.kind, namespace, metadata["name"])
             if key in self.objects:
                 raise AlreadyExistsError(f"{kind} {metadata['name']!r} already exists")
@@ -63,12 +75,17 @@ class FakeResources:
             metadata["resourceVersion"] = str(next(self._versions))
             self.objects[key] = stored
             self.created.append((kind, copy.deepcopy(stored)))
+            if kind == NAMESPACE:
+                self.namespaces.add(metadata["name"])
             return copy.deepcopy(stored)
 
     def get(self, kind: Kind, namespace: str, name: str) -> Manifest:
+        self._refuse_if_forbidden(kind)
         with self._lock:
             try:
-                return copy.deepcopy(self.objects[(kind.kind, namespace, name)])
+                return copy.deepcopy(
+                    self.objects[(kind.kind, namespace if kind.namespaced else "", name)]
+                )
             except KeyError:
                 raise NotFoundError(f"{kind} {name!r} not found") from None
 
@@ -137,7 +154,20 @@ class FakeResources:
 
     def exists(self, kind: Kind, namespace: str, name: str) -> bool:
         with self._lock:
-            return (kind.kind, namespace, name) in self.objects
+            return (kind.kind, namespace if kind.namespaced else "", name) in self.objects
+
+    def preexisting(self, kind: Kind, namespace: str, manifest: Manifest) -> None:
+        """An object that was there before the test began: not counted in :attr:`created`."""
+        hook, self.before_create = self.before_create, None
+        try:
+            self.create(kind, namespace, manifest)
+            self.created.pop()
+        finally:
+            self.before_create = hook
+
+    def _refuse_if_forbidden(self, kind: Kind) -> None:
+        if kind.kind in self.forbidden:
+            raise ForbiddenError(f"HTTP 403: {kind} is forbidden")
 
 
 def matches(selector: str, labels: dict[str, str]) -> bool:

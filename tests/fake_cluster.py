@@ -15,8 +15,9 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any
 
 from dokimi.k8s.cluster import ClusterError
-from dokimi.k8s.resources import CONFIG_MAP, JOB
+from dokimi.k8s.resources import CONFIG_MAP, JOB, SERVICE_ACCOUNT
 from dokimi.k8s.submission import CONTAINER_NAME
+from dokimi.service_account import DEFAULT_SERVICE_ACCOUNT
 from tests.fake_resources import FakeResources
 
 __all__ = ["ExplodingCluster", "FakeCluster", "node"]
@@ -72,6 +73,7 @@ class FakeCluster:
         nodes: Sequence[dict[str, Any]] = EXAMPLE_NODES,
         resources: FakeResources | None = None,
         forwarded: Callable[[socket.socket], None] | None = None,
+        installed: bool = True,
     ) -> None:
         self.log_lines = list(log_lines)
         self.exit_code = exit_code
@@ -89,6 +91,14 @@ class FakeCluster:
         #: creates is also stored here, so ownership and exclusivity code sees it too.
         self.store = resources if resources is not None else FakeResources()
         self.store.fail_deleting = fail_deleting
+        if installed:
+            # deploy/rbac.yaml has been applied, as the documented setup does: the
+            # default service account is there, so a submit finds nothing to install.
+            self.store.preexisting(
+                SERVICE_ACCOUNT,
+                "dokimi-iperf2",
+                {"metadata": {"name": DEFAULT_SERVICE_ACCOUNT}},
+            )
         self.nodes = list(nodes)
         self.node_reads = 0
         #: What a port-forward reaches: it gets the far end of each channel, on a thread of

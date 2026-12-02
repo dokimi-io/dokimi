@@ -41,6 +41,7 @@ from dokimi.execution import RobotRunError
 from dokimi.images import ImageResolutionError
 from dokimi.k8s.cluster import ClusterError
 from dokimi.k8s.exclusivity import RunExclusivityError
+from dokimi.k8s.installation import InstallationError
 from dokimi.k8s.ownership import OwnershipError
 from dokimi.k8s.port_forward import ForwardingNotAllowed
 from dokimi.k8s.submission import RunNotFound
@@ -48,6 +49,7 @@ from dokimi.metrics.prometheus import PrometheusUnreachableError
 from dokimi.model import ConfigError
 from dokimi.preflight import ClusterNotReadyError
 from dokimi.run_images import COMPONENTS
+from dokimi.service_account import DEFAULT_SERVICE_ACCOUNT, SERVICE_ACCOUNT_ENV_VAR
 
 __all__ = ["build_parser", "main"]
 
@@ -122,10 +124,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="submit and return immediately instead of streaming",
     )
     submit_parser.add_argument("--run-id", help="use this run id instead of generating one")
-    submit_parser.add_argument(
-        "--service-account",
-        help="service account for the run's Job, if the cluster needs a specific one",
-    )
+    _add_service_account_argument(submit_parser)
     submit_parser.add_argument(
         "--retain",
         choices=[retention.value for retention in Retention],
@@ -157,10 +156,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="submit and return immediately instead of streaming",
     )
     preflight_parser.add_argument("--run-id", help="use this run id instead of generating one")
-    preflight_parser.add_argument(
-        "--service-account",
-        help="service account for the run's Job, if the cluster needs a specific one",
-    )
+    _add_service_account_argument(preflight_parser)
     _add_cluster_name_argument(preflight_parser)
     _add_cluster_arguments(preflight_parser)
     _add_image_argument(preflight_parser)
@@ -298,6 +294,16 @@ def _add_cluster_name_argument(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_service_account_argument(parser: argparse.ArgumentParser) -> None:
+    """``--service-account``, for every command that submits a run: a preflight is a run too."""
+    parser.add_argument(
+        "--service-account",
+        help=f"the service account the run's Job runs as, overriding ${SERVICE_ACCOUNT_ENV_VAR}; "
+        f"{DEFAULT_SERVICE_ACCOUNT} by default, which dokimi installs on first use if it is "
+        "missing",
+    )
+
+
 def _add_cluster_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--namespace", "-n", help="namespace to use instead of the test type's")
     parser.add_argument("--kubeconfig", help="path to a kubeconfig file")
@@ -359,11 +365,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         OwnershipError,
         PrometheusUnreachableError,
         ClusterNotReadyError,
+        InstallationError,
     ) as error:
         # Another run holds the cluster, or an owner belongs to another run; the run's
-        # Prometheus cannot be queried; or a cluster check failed. Each a run-level
-        # precondition checked before any test runs, so a preflight failure (4). Each
-        # message names its reason: `run_already_active`, or `cluster not ready (<check>)`.
+        # Prometheus cannot be queried; a cluster check failed; or the run's service
+        # account is missing and couldn't be installed. Each a run-level precondition
+        # checked before any test runs, so a preflight failure (4). Each message names its
+        # reason: `run_already_active`, or `cluster not ready (<check>)`.
         console.fail(_with_notes(error))
         return ExitCode.PREFLIGHT_FAILURE
     except (ClusterError, RobotRunError) as error:
