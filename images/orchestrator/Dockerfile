@@ -43,6 +43,9 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 COPY README.md LICENSE ./
 COPY src ./src
+# Part of the package: the build copies it in, as pyproject.toml's force-include says, and
+# fails without it.
+COPY deploy/rbac.yaml ./deploy/rbac.yaml
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --extra robot --no-editable
 

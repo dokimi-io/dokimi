@@ -38,7 +38,10 @@ from pathlib import Path
 from typing import Any
 
 from dokimi.k8s.identity import COMPONENT_LABEL, RUN_ID_LABEL
+from dokimi.k8s.installation import InstallationState, ensure_installed
 from dokimi.k8s.ownership import PROMETHEUS_COMPONENT
+from dokimi.k8s.resources import KubernetesResources
+from dokimi.service_account import DEFAULT_SERVICE_ACCOUNT, ServiceAccount, ServiceAccountSource
 
 #: The namespace the iperf2 test type runs in, as the CLI derives it.
 NAMESPACE = "dokimi-iperf2"
@@ -634,6 +637,25 @@ SCENARIOS: dict[str, Callable[[Acceptance], None]] = {
 }
 
 
+def installation(a: Acceptance) -> None:
+    """dokimi's installation, before any scenario, as a user's first submit makes it.
+
+    Through the same code ``submit`` calls, so that a scenario run on its own against a
+    fresh cluster finds its namespace, and so that installing meets a real API server. On a
+    fresh cluster, as in CI, everything in deploy/rbac.yaml is created here.
+    """
+    result = ensure_installed(
+        KubernetesResources.from_environment(),
+        namespace=NAMESPACE,
+        service_account=ServiceAccount(DEFAULT_SERVICE_ACCOUNT, ServiceAccountSource.DEFAULT),
+    )
+    detail = f"created {len(result.created)}, kept {len(result.kept)}"
+    a.check(
+        result.state in (InstallationState.PRESENT, InstallationState.INSTALLED),
+        f"dokimi is installed ({result.state}: {detail})",
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("scenarios", nargs="*", help=f"any of {', '.join(SCENARIOS)}; all if none")
@@ -659,6 +681,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     with tempfile.TemporaryDirectory(prefix="dokimi-acceptance-") as work:
         acceptance = Acceptance(Path(work), source, target)
         print(f"acceptance: {source} -> {target}, reports under {work}")
+        print("\ninstallation", flush=True)
+        installation(acceptance)
         try:
             for name in args.scenarios or SCENARIOS:
                 print(f"\n{name}", flush=True)
