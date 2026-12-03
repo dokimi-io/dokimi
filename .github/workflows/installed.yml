@@ -1,0 +1,82 @@
+# The CLI as users install it: from the wheel, without uv.lock.
+#
+# Everything else, CI, the test environment and the orchestrator image, installs from
+# uv.lock. A user's `uv tool install 'dokimi-io[robot]'` doesn't read the lock: it resolves
+# the newest versions pyproject.toml's bounds allow. So an upstream release can break every
+# fresh install while every other check stays green. kubernetes 37 did, and broke `submit`
+# and `attach` while they followed a run.
+#
+# This job builds the wheel, installs it with `uv tool install` and nothing pinned, and
+# submits real runs with that CLI against the default test environment: the passing
+# scenario, and the reattach one for `attach`. The images are built from this commit, from
+# the lock, as a release's are.
+#
+# On pull requests that change the code or its dependencies, and daily, since what breaks
+# it is someone else's release, not a commit of ours.
+
+name: Installed CLI
+
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "images/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "test-env/**"
+      - ".github/workflows/installed.yml"
+  schedule:
+    - cron: "41 5 * * *" # daily, 05:41 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installed:
+    name: installed without the lock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: "0.12.18"
+
+      - name: Install the CLI from the wheel, as a user would
+        run: |
+          uv build --wheel --out-dir dist
+          wheel="$(ls dist/*.whl)"
+          uv tool install --python 3.14 "${wheel}[robot]"
+          python="$(uv tool dir)/dokimi-io/bin/python"
+          echo "DOKIMI_PYTHON=$python" >> "$GITHUB_ENV"
+          # What it resolved is what a failure here is about: say it where a reader looks.
+          {
+            echo "### Resolved without uv.lock"
+            echo '```'
+            uv pip list --python "$python" | grep -iE '^(kubernetes|urllib3|pydantic|pyyaml|robotframework|websocket-client) '
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Install the pinned tools
+        run: |
+          test-env/install-tools.sh .test-env/bin
+          echo "$PWD/.test-env/bin" >> "$GITHUB_PATH"
+
+      - name: Provision
+        run: test-env/test-env.sh up kind-kindnet
+
+      - name: Submit runs with the installed CLI
+        run: |
+          export KUBECONFIG="$PWD/.test-env/kubeconfig"
+          out=$(test-env/test-env.sh images) && eval "$out"
+          kubectl apply -f deploy/rbac.yaml
+          # acceptance.py runs the CLI as `python -m dokimi.cli.main` with its own
+          # interpreter, so started by the installed one it drives the installed CLI.
+          "$DOKIMI_PYTHON" test-env/acceptance.py happy-path reattach
+
+      - name: Tear down
+        if: always()
+        run: |
+          if [ -f .test-env/profile ]; then test-env/test-env.sh down; fi
