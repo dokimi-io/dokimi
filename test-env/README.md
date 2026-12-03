@@ -233,7 +233,10 @@ any cluster that runs the test at all meets it, since this environment's numbers
 about real hardware. The failing run asks for 100 gigabits per second, and the erroring one for a
 latency, which iperf2 doesn't measure. `preflight-failure` needs a CNI that enforces
 NetworkPolicy, which every profile but `kind-flannel` does. Every run it starts is removed again at the end, its Prometheus included,
-unless `--keep` is given. CI runs it on `kind-kindnet`, after `check`.
+unless `--keep` is given. CI runs it on `kind-kindnet`, after `check`. A second workflow,
+[`installed.yml`](../.github/workflows/installed.yml), runs `happy-path` and `reattach` with the CLI
+installed from the wheel by `uv tool install`, without `uv.lock`, as users install it: daily, and
+on pull requests that change the code or its dependencies.
 
 ## Things that will catch you out
 

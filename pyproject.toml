@@ -11,11 +11,13 @@ license = { file = "LICENSE" }
 # A literal ">=1.35" would be satisfied by every release ever published.
 #
 # The upper bound is there because a CLI installed from PyPI resolves its own dependencies:
-# uv.lock doesn't reach it. kubernetes 37 validates every call's arguments and refuses the
-# log stream's timeout of (connect, no read limit), so `submit` and `attach` crash while
-# following a run. Until dokimi runs against 37, the CLI stays below it.
+# uv.lock doesn't reach it. Every major release targets a new Kubernetes minor, and 37
+# showed one can break the client API too: it validates every call's arguments, and
+# refused the unbounded log read `submit` and `attach` followed a run with. So the bound
+# is raised one major at a time, once dokimi has run against it. The test-env workflow's
+# `installed` job installs the CLI the way users do, without the lock, to notice.
 dependencies = [
-    "kubernetes>=35,<37",
+    "kubernetes>=35,<38",
     # 6.0.3 is the floor, the newest release, chosen the same way as the Python,
     # kubernetes and Robot Framework floors below.
     "pyyaml>=6.0.3",
@@ -70,13 +72,16 @@ python_version = "3.14"
 strict = true
 files = ["src", "tests", "images/iperf2/dokimi_iperf2_exporter.py", "test-env/acceptance.py"]
 
-# The official `kubernetes` distribution ships no py.typed marker and no stubs, and the
-# available third-party stubs lag its releases. Everything that touches it is confined to
-# the two adapters, `k8s/_kubernetes.py` and `k8s/resources.py`, each behind a typed
-# protocol, so the untyped surface stops there.
+# Everything that touches the official `kubernetes` distribution is confined to the two
+# adapters, `k8s/_kubernetes.py` and `k8s/resources.py`, each behind a typed protocol, and
+# objects cross that boundary as plain dictionaries. The library is checked as untyped:
+# releases before 37 ship no py.typed marker, and 37's types would have the adapters
+# build its generated models instead of the dictionaries they pass. Skipping it keeps the
+# check the same across the versions pyproject's bounds allow.
 [[tool.mypy.overrides]]
 module = ["kubernetes", "kubernetes.*"]
 ignore_missing_imports = true
+follow_imports = "skip"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
