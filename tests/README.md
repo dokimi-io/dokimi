@@ -52,7 +52,8 @@ $ uv run pytest -x -vv                          # stop at the first failure, ver
 | [`test_port_forward.py`](test_port_forward.py) | The local port `dokimi prometheus` listens on: each connection relayed both ways through a channel of its own, a late answer after the client stopped sending, and a refused channel ending only its connection |
 | [`test_kubernetes_adapter.py`](test_kubernetes_adapter.py) | The per-kind resource adapter builds real client methods, maps HTTP status to errors, and bounds every call by a request timeout |
 | [`test_cli.py`](test_cli.py) | Every command, and the exit code each produces |
-| [`test_completion.py`](test_completion.py) | Shell completion: the scripts follow the parser, every option that takes a value has a decided completion, and each script completes in a real bash, zsh and fish. A shell that isn't installed is skipped, except in CI |
+| [`test_completion.py`](test_completion.py) | Shell completion: the scripts follow the parser, every option that takes a value has a decided completion, and each script completes in a real bash, zsh and fish, with a fake `dokimi` and `kubectl` on its PATH. A shell that isn't installed is skipped, except in CI |
+| [`test_suggestions.py`](test_suggestions.py) | The run ids `dokimi __complete` offers each command, from the cluster the command line names and `./results`, within its timeout and silent on errors |
 | [`test_images.py`](test_images.py) | Orchestrator image resolution and override precedence |
 | [`test_run_images.py`](test_run_images.py) | The images a run deploys: chosen at submission, by run, installation or release default, and carried into the Job |
 | [`test_image_build.py`](test_image_build.py) | Both Dockerfiles and the release wiring keep their promises |

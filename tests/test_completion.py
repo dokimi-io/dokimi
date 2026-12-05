@@ -4,6 +4,9 @@ The scripts are generated, so the first half checks the generator against the pa
 reads. The second half loads each script in a real bash, zsh and fish, and asks for
 completions the way a tab press would. A shell that isn't installed skips its tests
 locally, and fails them in CI, which installs all three.
+
+The shells find a fake ``dokimi`` and ``kubectl`` first on their PATH. They print fixed
+run ids and contexts and log how they were called, so no test reaches a real cluster.
 """
 
 from __future__ import annotations
@@ -13,13 +16,17 @@ import os
 import re
 import shutil
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
-from dokimi.cli import completion
+from dokimi.cli import completion, suggestions
 from dokimi.cli.exit_codes import ExitCode
 from dokimi.cli.main import build_parser, main
+from dokimi.cluster_name import CLUSTER_ENV_VAR
+from dokimi.model import Duration
+from dokimi.results import write_run_record
 from dokimi.run_images import COMPONENTS
 
 LISTED = (
@@ -34,6 +41,19 @@ LISTED = (
     "completion",
 )
 IMAGE_PREFIXES = sorted(f"{component}=" for component in COMPONENTS)
+#: What the fake `dokimi __complete run-ids` prints, newest first, as the real one does.
+RUN_IDS = ["20261022-110000-bbbbbb", "20261020-100000-aaaaaa"]
+#: What the fake `kubectl config get-contexts -o name` prints.
+CONTEXTS = ["kind-lab", "prod"]
+
+_FAKE_TOOL = """\
+#!/bin/sh
+printf '%s\\n' "$(basename "$0") $*" >> "$DOKIMI_TEST_LOG"
+case "$(basename "$0") $1" in
+    "dokimi __complete") printf '%s\\n' {run_ids} ;;
+    "kubectl config") printf '%s\\n' {contexts} ;;
+esac
+"""
 
 
 def _shell(name: str) -> str:
@@ -45,13 +65,64 @@ def _shell(name: str) -> str:
     return path
 
 
+@dataclass(frozen=True)
+class Tools:
+    """The environment the shells run in, with the fake tools first on its PATH."""
+
+    env: dict[str, str]
+    home: Path
+    log: Path
+
+    def calls(self) -> list[str]:
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+
+@pytest.fixture
+def tools(tmp_path: Path) -> Tools:
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    for name in ("dokimi", "kubectl"):
+        tool = bin_ / name
+        tool.write_text(_FAKE_TOOL.format(run_ids=" ".join(RUN_IDS), contexts=" ".join(CONTEXTS)))
+        tool.chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {key: value for key, value in os.environ.items() if key != CLUSTER_ENV_VAR}
+    env.update(
+        PATH=f"{bin_}{os.pathsep}{os.environ['PATH']}",
+        HOME=str(home),
+        DOKIMI_TEST_LOG=str(tmp_path / "calls.log"),
+    )
+    return Tools(env=env, home=home, log=tmp_path / "calls.log")
+
+
 @pytest.fixture
 def definitions(tmp_path: Path) -> Path:
     """A directory with definitions of each kind, a file that isn't one, and a directory."""
+    directory = tmp_path / "work"
+    directory.mkdir()
     for name in ("a.yaml", "b.yml", "c.robot", "notes.txt", "with space.yaml"):
-        (tmp_path / name).touch()
-    (tmp_path / "suites").mkdir()
-    return tmp_path
+        (directory / name).touch()
+    (directory / "suites").mkdir()
+    return directory
+
+
+@pytest.fixture
+def records(tmp_path: Path) -> Path:
+    """A directory whose ``./results`` holds the records of two runs on one cluster."""
+    directory = tmp_path / "records"
+    for run_id in RUN_IDS:
+        write_run_record(
+            directory / "results" / run_id,
+            {
+                "run_id": run_id,
+                "cluster": "lab-fra-1",
+                "namespace": "dokimi-iperf2",
+                "configuration": {"cluster": "not-this-one"},
+            },
+        )
+    (directory / "results" / "empty").mkdir()
+    return directory
 
 
 def _write_script(shell: str, directory: Path) -> Path:
@@ -88,6 +159,49 @@ def test_the_internal_execute_command_is_in_no_script(shell: str) -> None:
 
     assert re.search(r"\bexecute\b", text) is None
     assert "--deadline-seconds" not in text
+
+
+@pytest.mark.parametrize("shell", completion.SHELLS)
+def test_the_internal_complete_command_is_only_asked_for_run_ids(shell: str) -> None:
+    text = completion.script(shell, build_parser())
+
+    assert text.count("__complete") == 1
+    assert all(kind == "run-ids" for kind in suggestions.KINDS)
+    assert "dokimi __complete run-ids" in text
+
+
+def test_only_a_positional_run_id_is_completed_from_the_cluster() -> None:
+    commands = {command.name: command for command in completion.commands(build_parser())}
+    new_run_id = next(
+        argument for argument in commands["submit"].flags if "--run-id" in argument.flags
+    )
+
+    assert new_run_id.values is completion.Values.NONE
+    for name in ("attach", "cleanup", "prometheus"):
+        assert commands[name].positionals[0].values is completion.Values.RUN_ID
+
+
+def test_suggested_values_are_valid_ones() -> None:
+    commands = {command.name: command for command in completion.commands(build_parser())}
+    suggested = {
+        flag: argument.suggestions
+        for command in commands.values()
+        for argument in command.flags
+        if argument.values is completion.Values.SUGGESTED
+        for flag in argument.flags[:1]
+    }
+
+    assert suggested == {
+        "--namespace": ("dokimi-iperf2",),
+        "--service-account": ("dokimi",),
+        "--older-than": ("1h", "24h", "168h"),
+    }
+    # What `cleanup --older-than` parses its value with.
+    assert [Duration.parse(age).seconds for age in suggested["--older-than"]] == [
+        3600,
+        86400,
+        604800,
+    ]
 
 
 def test_an_option_nobody_decided_completion_for_is_refused() -> None:
@@ -143,10 +257,11 @@ fi
 """
 
 
-def _bash(script: Path, directory: Path, *words: str) -> list[str]:
+def _bash(script: Path, directory: Path, tools: Tools, *words: str) -> list[str]:
     result = subprocess.run(
         [_shell("bash"), "--norc", "--noprofile", "-c", _BASH_DRIVER, "bash", str(script), *words],
         cwd=directory,
+        env=tools.env,
         capture_output=True,
         text=True,
         check=True,
@@ -167,27 +282,68 @@ def _bash(script: Path, directory: Path, *words: str) -> list[str]:
         (["dokimi", "convert", "--to", ""], ["robot", "yaml"]),
         (["dokimi", "submit", "--image", ""], IMAGE_PREFIXES),
         (["dokimi", "submit", "--image", "orchestrator", "=", ""], []),
-        (["dokimi", "attach", "-n", ""], []),
+        (["dokimi", "attach", "-n", ""], ["dokimi-iperf2"]),
+        (["dokimi", "attach", "--context", ""], CONTEXTS),
         (["dokimi", "attach", "--results-directory", ""], ["suites"]),
-        (["dokimi", "cleanup", ""], []),
+        (["dokimi", "attach", ""], sorted(RUN_IDS)),
+        (["dokimi", "cleanup", ""], sorted(RUN_IDS)),
+        (["dokimi", "cleanup", "--older-than", ""], ["168h", "1h", "24h"]),
         (["dokimi", "prometheus", "--port", ""], []),
+        (["dokimi", "submit", "--run-id", ""], []),
+        (["dokimi", "submit", "--service-account", ""], ["dokimi"]),
         (["dokimi", "completion", ""], ["bash", "fish", "zsh"]),
         (["dokimi", "ex"], []),
     ],
 )
-def test_bash_completes(words: list[str], expected: list[str], definitions: Path) -> None:
+def test_bash_completes(
+    words: list[str], expected: list[str], definitions: Path, tools: Tools
+) -> None:
     script = _write_script("bash", definitions)
 
-    assert _bash(script, definitions, *words) == expected
+    assert _bash(script, definitions, tools, *words) == expected
 
 
 @pytest.mark.parametrize("command", ["validate", "convert", "submit", "preflight"])
-def test_bash_offers_definitions_and_directories_only(command: str, definitions: Path) -> None:
+def test_bash_offers_definitions_and_directories_only(
+    command: str, definitions: Path, tools: Tools
+) -> None:
     script = _write_script("bash", definitions)
 
-    offered = _bash(script, definitions, "dokimi", command, "")
+    offered = _bash(script, definitions, tools, "dokimi", command, "")
 
     assert offered == ["a.yaml", "b.yml", "c.robot", "suites", "with space.yaml"]
+
+
+def test_bash_asks_the_cluster_the_line_names(definitions: Path, tools: Tools) -> None:
+    script = _write_script("bash", definitions)
+    line = ["dokimi", "attach", "-n", "lab", "--kubeconfig", "~/k", "--context", "=", "ctx"]
+
+    _bash(script, definitions, tools, *line, "")
+    _bash(script, definitions, tools, "dokimi", "attach", "--kubeconfig", "~/k", "--context", "")
+
+    assert tools.calls() == [
+        f"dokimi __complete run-ids attach --namespace lab --kubeconfig {tools.home}/k "
+        "--context ctx",
+        f"kubectl config get-contexts -o name --kubeconfig={tools.home}/k",
+    ]
+
+
+def test_bash_offers_the_clusters_of_the_runs_here_and_the_configured_one(
+    records: Path, tools: Tools
+) -> None:
+    script = _write_script("bash", records)
+    tools.env[CLUSTER_ENV_VAR] = "lab-ber-2"
+
+    assert _bash(script, records, tools, "dokimi", "submit", "--cluster", "") == [
+        "lab-ber-2",
+        "lab-fra-1",
+    ]
+
+
+def test_bash_offers_no_cluster_where_there_are_no_records(definitions: Path, tools: Tools) -> None:
+    script = _write_script("bash", definitions)
+
+    assert _bash(script, definitions, tools, "dokimi", "submit", "--cluster", "") == []
 
 
 # --- zsh -------------------------------------------------------------------------------
@@ -237,9 +393,10 @@ zpty -d dokimi
 """
 
 
-def _zsh(script: Path, directory: Path, *lines: str) -> list[list[str]]:
+def _zsh(script: Path, directory: Path, tools: Tools, *lines: str) -> list[list[str]]:
     result = subprocess.run(
         [_shell("zsh"), "-f", "-c", _ZSH_DRIVER, "zsh", str(script), str(directory), *lines],
+        env=tools.env,
         capture_output=True,
         text=True,
         check=True,
@@ -259,7 +416,7 @@ def _zsh(script: Path, directory: Path, *lines: str) -> list[list[str]]:
     ]
 
 
-def test_zsh_completes(definitions: Path) -> None:
+def test_zsh_completes(definitions: Path, tools: Tools) -> None:
     script = _write_script("zsh", definitions)
     cases = {
         "dokimi ": sorted(LISTED),
@@ -268,15 +425,43 @@ def test_zsh_completes(definitions: Path) -> None:
         "dokimi submit --retain ": ["always", "never", "on-failure"],
         "dokimi convert --to ": ["robot", "yaml"],
         "dokimi submit --image ": IMAGE_PREFIXES,
-        "dokimi attach -n ": [],
+        "dokimi attach -n ": ["dokimi-iperf2"],
+        "dokimi attach --context ": CONTEXTS,
+        "dokimi attach ": sorted(RUN_IDS),
+        "dokimi cleanup --older-than ": ["168h", "1h", "24h"],
+        "dokimi submit --run-id ": [],
+        "dokimi submit --cluster ": [],
         "dokimi completion ": ["bash", "fish", "zsh"],
         # As zsh adds them: quoted for the line, and a directory's slash added afterwards.
         "dokimi submit ": ["a.yaml", "b.yml", "c.robot", "suites", "with\\ space.yaml"],
     }
 
-    offered = _zsh(script, definitions, *cases)
+    offered = _zsh(script, definitions, tools, *cases)
 
     assert dict(zip(cases, offered, strict=True)) == cases
+
+
+def test_zsh_asks_the_cluster_the_line_names_and_offers_the_clusters_here(
+    records: Path, tools: Tools
+) -> None:
+    script = _write_script("zsh", records)
+    tools.env[CLUSTER_ENV_VAR] = "lab-ber-2"
+
+    offered = _zsh(
+        script,
+        records,
+        tools,
+        "dokimi submit --cluster ",
+        "dokimi attach -n lab --kubeconfig ~/k --context ctx ",
+        "dokimi attach --kubeconfig ~/k --context ",
+    )
+
+    assert offered == [["lab-ber-2", "lab-fra-1"], sorted(RUN_IDS), CONTEXTS]
+    assert tools.calls() == [
+        f"dokimi __complete run-ids attach --namespace lab --kubeconfig {tools.home}/k "
+        "--context ctx",
+        f"kubectl config get-contexts -o name --kubeconfig={tools.home}/k",
+    ]
 
 
 def _zsh_completer(*commands: str) -> str:
@@ -317,10 +502,11 @@ def test_zsh_loads_the_script_from_fpath(tmp_path: Path) -> None:
 # and the same in fish 3, which has no fuzzy matches.
 
 
-def _fish(script: Path, directory: Path, line: str) -> list[str]:
+def _fish(script: Path, directory: Path, tools: Tools, line: str) -> list[str]:
     result = subprocess.run(
         [_shell("fish"), "--no-config", "-c", f"source {script}; complete -C {_fish_quote(line)}"],
         cwd=directory,
+        env=tools.env,
         capture_output=True,
         text=True,
         check=True,
@@ -346,13 +532,36 @@ def _fish_quote(text: str) -> str:
         ("dokimi submit --retain=", ["--retain=always", "--retain=never", "--retain=on-failure"]),
         ("dokimi convert --to ", ["robot", "yaml"]),
         ("dokimi submit --image ", IMAGE_PREFIXES),
-        ("dokimi attach -n ", []),
+        ("dokimi attach -n ", ["dokimi-iperf2"]),
+        ("dokimi attach --context ", CONTEXTS),
+        ("dokimi attach ", sorted(RUN_IDS)),
+        ("dokimi cleanup --older-than ", ["168h", "1h", "24h"]),
+        ("dokimi submit --run-id ", []),
+        ("dokimi submit --cluster ", []),
         ("dokimi completion ", ["bash", "fish", "zsh"]),
         ("dokimi submit ", ["a.yaml", "b.yml", "c.robot", "suites/", "with space.yaml"]),
         ("dokimi submit with\\ sp", ["with space.yaml"]),
     ],
 )
-def test_fish_completes(line: str, expected: list[str], definitions: Path) -> None:
+def test_fish_completes(line: str, expected: list[str], definitions: Path, tools: Tools) -> None:
     script = _write_script("fish", definitions)
 
-    assert _fish(script, definitions, line) == expected
+    assert _fish(script, definitions, tools, line) == expected
+
+
+def test_fish_asks_the_cluster_the_line_names_and_offers_the_clusters_here(
+    records: Path, tools: Tools
+) -> None:
+    script = _write_script("fish", records)
+    tools.env[CLUSTER_ENV_VAR] = "lab-ber-2"
+
+    clusters = _fish(script, records, tools, "dokimi submit --cluster ")
+    _fish(script, records, tools, "dokimi attach -n lab --kubeconfig ~/k --context=ctx ")
+    _fish(script, records, tools, "dokimi attach --kubeconfig ~/k --context ")
+
+    assert clusters == ["lab-ber-2", "lab-fra-1"]
+    assert tools.calls() == [
+        f"dokimi __complete run-ids attach --namespace lab --kubeconfig {tools.home}/k "
+        "--context ctx",
+        f"kubectl config get-contexts -o name --kubeconfig={tools.home}/k",
+    ]
