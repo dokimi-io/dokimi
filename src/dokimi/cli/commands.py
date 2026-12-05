@@ -49,7 +49,15 @@ from dokimi.execution import (
     merge_reports,
     render_suite,
 )
-from dokimi.formats import SUFFIXES, parse, parse_file, render_robot, render_yaml
+from dokimi.formats import (
+    SUFFIXES,
+    parse,
+    parse_file,
+    parse_file_all,
+    render_robot,
+    render_yaml,
+    render_yaml_all,
+)
 from dokimi.k8s.cluster import ClusterClient, ClusterError, connect
 from dokimi.k8s.exclusivity import claim_expiry, claim_run, mark_finished
 from dokimi.k8s.identity import validate_run_id
@@ -182,26 +190,65 @@ class Console:
         self.err.flush()
 
 
-def convert(console: Console, *, path: Path, to: str) -> int:
-    """Render a definition in the other format. Never touches a cluster.
+#: The suffix a converted file gets, by format.
+_CONVERTED_SUFFIXES = {"robot": ".robot", "yaml": ".yaml"}
+
+
+def convert(console: Console, *, path: Path, to: str, output_directory: Path | None = None) -> int:
+    """Render every definition in a file in the other format. Never touches a cluster.
 
     ``--to robot`` is ``render_robot()``, the same function phase 5 of every run calls,
-    so this prints exactly the suite a run executes.
+    so this prints exactly the suite a run executes. A suite holds one definition, so a
+    YAML file with several needs *output_directory*, which gets a file for each: named
+    after *path*, numbered when there are several, and never written over an existing one.
     """
-    definition = parse_file(path)
+    definitions = parse_file_all(path)
+    if output_directory is None:
+        if to == "yaml":
+            console.out.write(render_yaml_all(definitions))
+        elif len(definitions) == 1:
+            console.out.write(render_robot(definitions[0]))
+        else:
+            raise ConfigError(
+                f"{path.name} holds {len(definitions)} test definitions, and a .robot suite "
+                "holds one: give --output-directory to write a suite for each"
+            )
+        return ExitCode.PASS
+
+    suffix = _CONVERTED_SUFFIXES[to]
+    names = (
+        [f"{path.stem}{suffix}"]
+        if len(definitions) == 1
+        else [f"{path.stem}-{number}{suffix}" for number in range(1, len(definitions) + 1)]
+    )
+    targets = [output_directory / name for name in names]
+    existing = [str(target) for target in targets if target.exists()]
+    if existing:
+        raise ConfigError(
+            f"not converting: {', '.join(existing)} already exist(s), and dokimi convert "
+            "writes over no file"
+        )
+    output_directory.mkdir(parents=True, exist_ok=True)
     renderers = {"robot": render_robot, "yaml": render_yaml}
-    console.out.write(renderers[to](definition))
+    for definition, target in zip(definitions, targets, strict=True):
+        target.write_text(renderers[to](definition), encoding="utf-8")
+        console.say(f"wrote {target}")
     return ExitCode.PASS
 
 
 def validate(console: Console, *, path: Path) -> int:
-    """Parse a definition and report what it says. Never touches a cluster."""
-    definition = parse_file(path)
-    # A mode this build cannot run is refused here too, not first by the run.
-    select_monitoring(definition.monitoring_mode)
-    console.say(f"{path} is valid.")
-    console.say()
-    _describe(console, definition)
+    """Parse every definition in a file and report what each says. Never touches a cluster."""
+    definitions = parse_file_all(path)
+    for definition in definitions:
+        # A mode this build cannot run is refused here too, not first by the run.
+        select_monitoring(definition.monitoring_mode)
+    if len(definitions) == 1:
+        console.say(f"{path} is valid.")
+    else:
+        console.say(f"{path} is valid: {len(definitions)} test definitions.")
+    for definition in definitions:
+        console.say()
+        _describe(console, definition)
     return ExitCode.PASS
 
 
@@ -1201,6 +1248,8 @@ def _record_run(
         "run_id": str(run.run_id),
         "cluster": run.cluster_name,
         "namespace": run.namespace,
+        "labels": {} if definition is None else dict(definition.labels),
+        "annotations": {} if definition is None else dict(definition.annotations),
         "started_at": run.run_id.started_at,
         "ended_at": now(),
         "preflight_only": run.preflight_only,
@@ -1549,9 +1598,17 @@ def _describe(console: Console, definition: TestDefinition) -> None:
     console.say(f"  bandwidth   {definition.target_bandwidth}")
     console.say(f"  monitoring  {definition.monitoring_mode.value}")
     console.say(f"  results     {definition.results_directory}")
+    if definition.labels:
+        console.say(f"  labels      {_pairs(definition.labels)}")
+    if definition.annotations:
+        console.say(f"  annotations {_pairs(definition.annotations)}")
     console.say(f"  criteria    {len(definition.criteria)}")
     for criterion in definition.criteria:
         console.say(f"    - {_phrase(criterion)}")
+
+
+def _pairs(values: Mapping[str, str]) -> str:
+    return ", ".join(f"{key}={value}" for key, value in values.items())
 
 
 def _phrase(criterion: Criterion) -> str:

@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dokimi.io/schemas/networktest/v1alpha1.json",
+  "title": "dokimi NetworkTest, dokimi.io/v1alpha1",
+  "description": "The test definition dokimi 0.1 reads: placement, test, monitoring, validation and results at the top level. dokimi still reads it, and translates it to the current version when it does. New definitions use dokimi.io/v1alpha2.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "placement",
+    "test",
+    "validation"
+  ],
+  "properties": {
+    "apiVersion": {
+      "const": "dokimi.io/v1alpha1"
+    },
+    "kind": {
+      "const": "NetworkTest"
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "number",
+            "boolean"
+          ]
+        }
+      }
+    },
+    "placement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "source",
+        "target"
+      ],
+      "properties": {
+        "mode": {
+          "type": [
+            "string",
+            "number",
+            "boolean"
+          ]
+        },
+        "source": {
+          "type": [
+            "string",
+            "number",
+            "boolean"
+          ]
+        },
+        "target": {
+          "type": [
+            "string",
+            "number",
+            "boolean"
+          ]
+        }
+      }
+    },
+    "test": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "protocol",
+        "duration",
+        "targetBandwidth"
+      ],
+      "properties": {
+        "type": {
+          "type": [
+            "string",
+            "number",
+            "boolean"
+          ]
+        },
+        "protocol": {
+          "type": [
+            "string",
+            "number",
+            "boolean"
+          ]
+        },
+        "duration": {
+          "type": [
+            "string",
+            "number",
+            "boolean"
+          ]
+        },
+        "targetBandwidth": {
+          "type": [
+            "string",
+            "number",
+            "boolean"
+          ]
+        }
+      }
+    },
+    "monitoring": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": [
+            "string",
+            "number",
+            "boolean"
+          ]
+        }
+      }
+    },
+    "validation": {
+      "type": "array",
+      "minItems": 1,
+      "description": "a non-empty list of criteria",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "metric",
+          "comparison",
+          "threshold",
+          "unit"
+        ],
+        "properties": {
+          "metric": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          },
+          "statistic": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "comparison": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          },
+          "threshold": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          },
+          "unit": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        }
+      }
+    },
+    "results": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "directory": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

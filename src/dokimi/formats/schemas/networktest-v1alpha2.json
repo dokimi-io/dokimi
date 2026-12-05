@@ -1,0 +1,239 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dokimi.io/schemas/networktest/v1alpha2.json",
+  "title": "dokimi NetworkTest, dokimi.io/v1alpha2",
+  "description": "A dokimi network test definition. Unknown fields are refused, never ignored: a misspelt field must not become a test that ran differently than written.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "properties": {
+    "apiVersion": {
+      "const": "dokimi.io/v1alpha2",
+      "description": "The version of this schema the definition is written in."
+    },
+    "kind": {
+      "const": "NetworkTest"
+    },
+    "metadata": {
+      "type": "object",
+      "description": "What the definition says about itself.",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The test's name: letters, digits, single spaces and -_.:/()+, starting with a letter or digit."
+        },
+        "labels": {
+          "type": "object",
+          "description": "Kubernetes-style labels, carried into the suite and the run's result files.",
+          "propertyNames": {
+            "$ref": "#/$defs/key"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^([A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)?$",
+            "description": "a label value: empty, or at most 63 letters, digits, '-', '_' and '.', starting and ending with a letter or digit"
+          }
+        },
+        "annotations": {
+          "type": "object",
+          "description": "Kubernetes-style annotations, carried into the suite and the run's result files.",
+          "propertyNames": {
+            "$ref": "#/$defs/key"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^(?!.*  )([A-Za-z0-9]([A-Za-z0-9 \\-_.:/()+,=?&@!*;'\\\"<>\\[\\]~%]*[A-Za-z0-9\\-_.:/()+,=?&@!*;'\\\"<>\\[\\]~%])?)?$",
+            "description": "an annotation value: letters, digits, single spaces and -_.:/()+,=?&@!*;'\"<>[]~%, starting with a letter or digit, or empty"
+          }
+        }
+      }
+    },
+    "spec": {
+      "type": "object",
+      "description": "What to test.",
+      "additionalProperties": false,
+      "required": [
+        "placement",
+        "test",
+        "validation"
+      ],
+      "properties": {
+        "placement": {
+          "type": "object",
+          "description": "Where the test runs.",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "source",
+            "target"
+          ],
+          "properties": {
+            "mode": {
+              "enum": [
+                "explicit"
+              ],
+              "description": "How the pair's nodes are chosen. 'explicit' names both."
+            },
+            "source": {
+              "$ref": "#/$defs/node",
+              "description": "The node the test sends from."
+            },
+            "target": {
+              "$ref": "#/$defs/node",
+              "description": "The node the test sends to."
+            }
+          }
+        },
+        "test": {
+          "type": "object",
+          "description": "What the test does.",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "protocol",
+            "duration",
+            "targetBandwidth"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "iperf2"
+              ],
+              "description": "The test type."
+            },
+            "protocol": {
+              "enum": [
+                "udp",
+                "tcp"
+              ]
+            },
+            "duration": {
+              "type": "string",
+              "pattern": "^(?P<value>\\d+(?:\\.\\d+)?)(?P<suffix>ms|s|m|h)$",
+              "description": "a duration: a number followed by ms, s, m or h, such as 30s"
+            },
+            "targetBandwidth": {
+              "type": [
+                "string",
+                "integer"
+              ],
+              "pattern": "^(?P<value>\\d+(?:\\.\\d+)?)(?P<suffix>[KMG]?)$",
+              "exclusiveMinimum": 0,
+              "description": "a bandwidth in bits per second: a number with an optional decimal K, M or G, such as 1G"
+            }
+          }
+        },
+        "monitoring": {
+          "type": "object",
+          "description": "Where the run's metrics are kept.",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "enum": [
+                "managed",
+                "existing",
+                "auto"
+              ],
+              "description": "Where the run's Prometheus comes from. auto, the default, uses one that is there, or deploys one."
+            }
+          }
+        },
+        "validation": {
+          "type": "array",
+          "minItems": 1,
+          "description": "a non-empty list of criteria",
+          "items": {
+            "$ref": "#/$defs/criterion"
+          }
+        },
+        "results": {
+          "type": "object",
+          "description": "Where the run's results go.",
+          "additionalProperties": false,
+          "properties": {
+            "directory": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Where the run's reports and result files are written, ./results by default."
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "key": {
+      "type": "string",
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$",
+      "description": "a key: an optional DNS subdomain and '/', then at most 63 letters, digits, '-', '_' and '.', starting and ending with a letter or digit"
+    },
+    "node": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+      "description": "a Kubernetes node name: lowercase letters, digits, '-' and '.'"
+    },
+    "criterion": {
+      "type": "object",
+      "description": "One pass criterion.",
+      "additionalProperties": false,
+      "required": [
+        "metric",
+        "comparison",
+        "threshold",
+        "unit"
+      ],
+      "properties": {
+        "metric": {
+          "enum": [
+            "throughput",
+            "packetLoss",
+            "jitter",
+            "latency"
+          ]
+        },
+        "statistic": {
+          "enum": [
+            "min",
+            "avg",
+            "max"
+          ],
+          "description": "Which of the test's values: needed for a metric with more than one, such as latency."
+        },
+        "comparison": {
+          "enum": [
+            "atLeast",
+            "atMost",
+            "exactly"
+          ]
+        },
+        "threshold": {
+          "type": "number"
+        },
+        "unit": {
+          "enum": [
+            "bits per second",
+            "kilobits per second",
+            "megabits per second",
+            "gigabits per second",
+            "percent",
+            "seconds",
+            "milliseconds",
+            "microseconds",
+            "nanoseconds"
+          ]
+        }
+      }
+    }
+  }
+}
