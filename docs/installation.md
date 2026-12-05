@@ -260,5 +260,5 @@ examples/worker-01-to-worker-02-udp.yaml is valid.
 ## Shell completion
 
 `dokimi completion bash`, `zsh` or `fish` prints a script that completes dokimi's commands,
-flags and files when you press tab. [Usage](usage.md#completion) says how to load it, once or
+flags, files, kubeconfig contexts and the run ids in your cluster when you press tab. [Usage](usage.md#completion) says how to load it, once or
 in every new shell.

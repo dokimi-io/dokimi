@@ -22,6 +22,16 @@ still change an interface, and its entry here says so.
 - `submit` and `preflight` now read the run's service account first, which takes `get` on
   ServiceAccounts in the run's namespace. Without it, they warn and submit as before.
 
+**Added**
+
+- **Tab completion offers run ids, contexts and cluster names.** `attach`, `prometheus` and
+  `cleanup` complete the runs they can act on, from the cluster and namespace the command line
+  names and from `./results`; `--context` completes your kubeconfig's contexts, `--cluster` the
+  name in `$DOKIMI_CLUSTER` and the clusters of earlier runs, and `--namespace`,
+  `--service-account` and `--older-than` suggest their usual values. A run id costs at most a
+  second waiting for the cluster, and an unreachable one means no suggestions, never an error.
+  Load the script again, or save it again, to get this.
+
 ## 0.1.0 — 2026-11-25
 
 The first release: one network performance test, from the definition you write to a verdict CI
