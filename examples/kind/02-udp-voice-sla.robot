@@ -1,5 +1,6 @@
 *** Settings ***
 Documentation       udp-voice-sla
+Metadata            apiVersion    dokimi.io/v1alpha2
 Resource            resources/Dokimi.resource
 
 *** Variables ***

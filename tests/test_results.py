@@ -136,6 +136,27 @@ def test_the_metric_values_are_the_ones_the_test_read(tmp_path: Path) -> None:
     assert record["history_captured"] is None
 
 
+def test_the_definitions_labels_and_annotations_are_in_every_test_record(
+    tmp_path: Path,
+) -> None:
+    tests = [read_outcome(tmp_path, "pair-001")]
+    rows = records_for_tests(IDENTITY, DEFINITION, PLAN, tests, {"pair-001": measured()}, {})
+
+    write_records(tmp_path, rows, [])
+
+    line = (tmp_path / "tests.jsonl").read_text(encoding="utf-8").splitlines()[0]
+    record = json.loads(line)
+    assert (record["labels"], record["annotations"]) == (
+        {"team": "netops"},
+        {"ticket": "NET-1234"},
+    )
+    assert TEST_COLUMNS[-2:] == ("labels", "annotations")
+    with (tmp_path / "tests.csv").open(encoding="utf-8", newline="") as file:
+        cells = dict(zip(TEST_COLUMNS, list(csv.reader(file))[1], strict=True))
+    assert cells["labels"] == '{"team":"netops"}'
+    assert json.loads(cells["annotations"]) == {"ticket": "NET-1234"}
+
+
 def test_a_value_that_is_not_a_finite_number_is_left_out_of_both_files(tmp_path: Path) -> None:
     # An exporter's NaN or Inf parses as a float, but JSON has no such number: a bare NaN
     # would make the line invalid for any strict reader. Validation already made the test

@@ -3,6 +3,31 @@
 What each release brings. Versions follow semantic versioning; before 1.0, a minor version may
 still change an interface, and its entry here says so.
 
+## Unreleased
+
+**Changed**
+
+- **Test definitions are versioned: `apiVersion: dokimi.io/v1alpha2`, with everything to test
+  under `spec`.** dokimi still reads 0.1's definitions, `dokimi.io/v1alpha1`, and runs them
+  exactly as before; `dokimi convert --to yaml` prints one in the new version. A `.robot`
+  suite says its version as `Metadata    apiVersion    dokimi.io/v1alpha2`, and one without
+  it is read as 0.1's. `dokimi --version` shows the format's version on a line of its own.
+- **A YAML definition is checked against a published JSON Schema,** and every problem names
+  its field, such as `spec.test.duraton`, all of them at once.
+- **A key written twice in a YAML definition is an error** that names the key and both lines,
+  instead of the last one silently winning. A date stays the text it was written as.
+
+**Added**
+
+- **`metadata.labels` and `metadata.annotations`,** in YAML and, as `Metadata    label:<key>`
+  and `Metadata    annotation:<key>`, in Robot. They change nothing a run does, and are kept
+  with its results: in `tests.csv` and `tests.jsonl`, as two new last columns, and in
+  `run.json`.
+- **A YAML file may hold several definitions,** one per document. `validate` checks them all,
+  and `convert` converts them all, to a file each with the new `--output-directory`. `submit`
+  and `preflight` run one definition and refuse a file with several.
+- dokimi depends on `jsonschema`.
+
 ## 0.1.0 — 2026-11-25
 
 The first release: one network performance test, from the definition you write to a verdict CI

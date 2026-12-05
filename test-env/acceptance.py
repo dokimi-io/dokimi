@@ -107,32 +107,35 @@ spec:
 def definition(name: str, source: str, target: str, criteria: Sequence[Criterion]) -> str:
     """A YAML test definition for one directed UDP pair, with its results in ``./results``."""
     validation = "".join(
-        f"  - metric: {c.metric}\n"
-        + (f"    statistic: {c.statistic}\n" if c.statistic else "")
-        + f"    comparison: {c.comparison}\n"
-        f"    threshold: {c.threshold:g}\n"
-        f"    unit: {c.unit}\n"
+        f"    - metric: {c.metric}\n"
+        + (f"      statistic: {c.statistic}\n" if c.statistic else "")
+        + f"      comparison: {c.comparison}\n"
+        f"      threshold: {c.threshold:g}\n"
+        f"      unit: {c.unit}\n"
         for c in criteria
     )
     return (
-        "apiVersion: dokimi.io/v1alpha1\n"
+        "apiVersion: dokimi.io/v1alpha2\n"
         "kind: NetworkTest\n"
         "metadata:\n"
         f"  name: {name}\n"
-        "placement:\n"
-        "  mode: explicit\n"
-        f"  source: {source}\n"
-        f"  target: {target}\n"
-        "test:\n"
-        "  type: iperf2\n"
-        "  protocol: udp\n"
-        f"  duration: {DURATION}\n"
-        f"  targetBandwidth: {BANDWIDTH}\n"
-        "monitoring:\n"
-        "  mode: managed\n"
-        f"validation:\n{validation}"
-        "results:\n"
-        "  directory: ./results\n"
+        "  labels:\n"
+        "    suite: acceptance\n"
+        "spec:\n"
+        "  placement:\n"
+        "    mode: explicit\n"
+        f"    source: {source}\n"
+        f"    target: {target}\n"
+        "  test:\n"
+        "    type: iperf2\n"
+        "    protocol: udp\n"
+        f"    duration: {DURATION}\n"
+        f"    targetBandwidth: {BANDWIDTH}\n"
+        "  monitoring:\n"
+        "    mode: managed\n"
+        f"  validation:\n{validation}"
+        "  results:\n"
+        "    directory: ./results\n"
     )
 
 
@@ -306,6 +309,10 @@ def happy_path(a: Acceptance) -> None:
             all((t.get("throughput_bits_per_second") or 0) > 0 for t in tests),
             "with a throughput measured",
         )
+        a.check(
+            all(t.get("labels") == {"suite": "acceptance"} for t in tests),
+            "and the definition's labels",
+        )
     if (reports / "assertions.jsonl").is_file():
         outcomes = [r["outcome"] for r in _jsonl(reports / "assertions.jsonl")]
         a.check(
@@ -321,6 +328,10 @@ def happy_path(a: Acceptance) -> None:
         a.check(
             (record.get("cleanup") or {}).get("complete") is True,
             "run.json says its cleanup was complete",
+        )
+        a.check(
+            record.get("labels") == {"suite": "acceptance"},
+            f"run.json carries the definition's labels ({record.get('labels')})",
         )
 
     left = _settled(a, result.run_id, keep=_is_prometheus)
