@@ -13,7 +13,8 @@ spellings it is holding.
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterator, Mapping
+import time
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
@@ -21,8 +22,10 @@ from kubernetes import client, config
 from kubernetes.client.exceptions import ApiException
 from kubernetes.config.config_exception import ConfigException
 from urllib3.exceptions import HTTPError as TransportError
+from urllib3.exceptions import ProtocolError, ReadTimeoutError
 
 from dokimi.k8s.cluster import ClusterError
+from dokimi.k8s.log_follow import LogCursor, lines
 from dokimi.k8s.port_forward import Channel
 from dokimi.k8s.resources import (
     REQUEST_TIMEOUT_SECONDS,
@@ -30,9 +33,19 @@ from dokimi.k8s.resources import (
     bounded_api_client,
 )
 
-__all__ = ["KubernetesCluster"]
+__all__ = ["LOG_READ_TIMEOUT_SECONDS", "LOG_REOPENS_AFTER_A_DROP", "KubernetesCluster"]
 
 _NOT_FOUND = 404
+
+#: How long a followed log may stay silent before the stream is opened again. Long enough
+#: that a run printing anything at all rarely needs it, short enough that a connection a
+#: proxy dropped without closing is noticed.
+LOG_READ_TIMEOUT_SECONDS = 60.0
+
+#: How many times in a row a followed log is opened again after its connection dropped
+#: with nothing new read in between. A proxy that resets idle connections drops one now and
+#: then; a connection that drops every time it is opened is gone, and is an error.
+LOG_REOPENS_AFTER_A_DROP = 3
 
 
 class KubernetesCluster:
@@ -45,6 +58,9 @@ class KubernetesCluster:
     escapes as a traceback, which Python exits with 1: ``fail`` in the exit-code table, for
     a run that nobody measured.
     """
+
+    #: Seconds on a clock that only goes forward; replaced in tests.
+    _clock: Callable[[], float] = staticmethod(time.monotonic)
 
     def __init__(self, api: client.ApiClient) -> None:
         self._api = api
@@ -141,36 +157,57 @@ class KubernetesCluster:
         it the client hands back the raw response and lines arrive as the run produces
         them, without it the call blocks until the container has exited.
 
-        The response yields HTTP chunks, not lines: one chunk can hold many lines, and a
-        line, or a character inside it, can be split across two. So the bytes are
-        buffered and split on newlines before anything is decoded.
+        A run can be quiet for as long as its tests take, but every read is bounded, by
+        :data:`LOG_READ_TIMEOUT_SECONDS`: ``kubernetes`` 37 accepts no unbounded one. A
+        read that times out is not an error. The stream is opened again, from a little
+        before the last line seen, and :class:`~dokimi.k8s.log_follow.LogCursor` drops
+        what was already yielded, so no line is printed twice or lost: ``submit`` and
+        ``attach`` extract the run's artifacts from this log.
+
+        A connection that drops mid-stream is opened again the same way, up to
+        :data:`LOG_REOPENS_AFTER_A_DROP` times in a row without a new line in between; after
+        that it is a :class:`ClusterError`.
         """
-        try:
-            with _transport(f"streaming logs from {pod}"):
-                response = self._core.read_namespaced_pod_log(
-                    name=pod,
-                    namespace=namespace,
-                    container=container,
-                    follow=True,
-                    _preload_content=False,
-                    # Connecting is bounded; reading is not, since a run can be quiet for
-                    # as long as its tests take.
-                    _request_timeout=(REQUEST_TIMEOUT_SECONDS, None),
-                )
-        except ApiException as error:
-            raise ClusterError(_explain(error, f"streaming logs from {pod}")) from error
-        try:
-            # The connection can drop mid-stream, long after the call above succeeded.
-            with _transport(f"streaming logs from {pod}"):
-                pending = b""
-                for chunk in response.stream():
-                    *lines, pending = (pending + chunk).split(b"\n")
-                    for line in lines:
-                        yield line.decode("utf-8", errors="replace")
-                if pending:
-                    yield pending.decode("utf-8", errors="replace")
-        finally:
-            response.release_conn()
+        what = f"streaming logs from {pod}"
+        cursor = LogCursor()
+        drops = 0
+        while True:
+            since = cursor.since_seconds(self._clock())
+            try:
+                with _transport(what):
+                    response = self._core.read_namespaced_pod_log(
+                        name=pod,
+                        namespace=namespace,
+                        container=container,
+                        follow=True,
+                        timestamps=True,
+                        _preload_content=False,
+                        _request_timeout=(REQUEST_TIMEOUT_SECONDS, LOG_READ_TIMEOUT_SECONDS),
+                        **({} if since is None else {"since_seconds": since}),
+                    )
+            except ApiException as error:
+                raise ClusterError(_explain(error, what)) from error
+            cursor.reopened()
+            followed = cursor.followed
+            try:
+                # The connection can drop mid-stream, long after the call above succeeded.
+                with _transport(what):
+                    try:
+                        for line in lines(response.stream()):
+                            admitted = cursor.admit(line, self._clock())
+                            if admitted is not None:
+                                yield admitted
+                    except ReadTimeoutError:
+                        continue  # quiet for a while, not gone: open it again
+                    except ProtocolError:
+                        # Counted from the last stream that read a new line.
+                        drops = 1 if cursor.followed > followed else drops + 1
+                        if drops <= LOG_REOPENS_AFTER_A_DROP:
+                            continue  # dropped, perhaps by a proxy: open it again
+                        raise
+                    return
+            finally:
+                response.release_conn()
 
     def resources(self) -> KubernetesResources:
         """The per-kind client over the same connection and credentials."""
@@ -241,6 +278,9 @@ class KubernetesCluster:
                 review, _request_timeout=REQUEST_TIMEOUT_SECONDS
             )
         except ApiException, TransportError:
+            return None
+        # The API declares the status optional; without one, nothing was answered.
+        if answer.status is None:
             return None
         return bool(answer.status.allowed)
 

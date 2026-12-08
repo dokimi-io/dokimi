@@ -3,6 +3,15 @@
 What each release brings. Versions follow semantic versioning; before 1.0, a minor version may
 still change an interface, and its entry here says so.
 
+## Unreleased
+
+- Runs with the `kubernetes` client 37 as well as 35 and 36. `submit` and `attach` used to
+  stop while following a run under 37, which 0.1.0 avoided by staying below it. They now bound
+  every read of the run's log and reopen it after a quiet minute, without a line twice or lost.
+- `submit` and `attach` follow a run on when the connection to its log drops, as a proxy that
+  resets idle connections does, instead of stopping with an error. A connection that drops
+  three times in a row without anything new read is still one.
+
 ## 0.1.0 — 2026-11-25
 
 The first release: one network performance test, from the definition you write to a verdict CI
