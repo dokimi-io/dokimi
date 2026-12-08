@@ -1289,6 +1289,8 @@ def _record_left(console: Console, run: _Run) -> None:
     if diagnostics is None or diagnostics.footprint is None:
         return
     footprint = diagnostics.footprint
+    # The snapshot holds a copy from phase 10: what the cleanup deleted is in the run's own.
+    footprint.deleted |= run.footprint.deleted
     try:
         footprint.record_left(owned_by(run.resources, run.namespace, run.run_id))
     except Exception as error:  # a record of the run, never the run's failure

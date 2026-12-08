@@ -2597,13 +2597,48 @@ def test_a_run_that_kept_its_evidence_lists_exactly_what_it_kept(
     assert "Lease" not in {kind for kind, _ in kinds}
 
 
+def node_exporter_pod(fake: FakeCluster) -> None:
+    """A pod of the run's node-exporter, which the fake keeps after its DaemonSet goes.
+
+    As a real cluster does for a moment: the garbage collector removes it shortly after.
+    """
+    from dokimi.k8s.identity import COMPONENT_LABEL  # noqa: PLC0415
+    from dokimi.k8s.resources import DAEMON_SET, POD  # noqa: PLC0415
+
+    (daemon_set,) = [
+        manifest
+        for manifest in fake.store.list(DAEMON_SET, "", "dokimi-iperf2")
+        if manifest["metadata"]["labels"].get(COMPONENT_LABEL) == "node-exporter"
+    ]
+    name = daemon_set["metadata"]["name"]
+    fake.store.put(
+        POD,
+        "dokimi-iperf2",
+        {
+            "metadata": {
+                "name": f"{name}-x2k",
+                "labels": ownership_labels(RunId(RUN_ID), component="node-exporter"),
+                "ownerReferences": [{"kind": "DaemonSet", "name": name, "controller": True}],
+            },
+            "spec": {"nodeName": "worker-01"},
+            "status": {"phase": "Running"},
+        },
+    )
+
+
 def test_a_passing_run_leaves_no_test_pods(
     job_cluster: FakeCluster, robot: FakeRobotRunner, tmp_path: Path
 ) -> None:
     recorded(robot, holds=True)
-    robot.on_run = lambda: pair_pods(job_cluster)
+
+    def on_run() -> None:
+        pair_pods(job_cluster)
+        node_exporter_pod(job_cluster)
+
+    robot.on_run = on_run
 
     assert main(EXECUTE) == ExitCode.PASS
 
     left = footprint(tmp_path)["left"]
+    # Nor the node-exporter's pod, still listed but going with the DaemonSet the run deleted.
     assert [entry for entry in left if entry["kind"] == "Pod"] == []
