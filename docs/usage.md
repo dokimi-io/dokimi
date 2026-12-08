@@ -751,6 +751,7 @@ a field that changes meaning or goes away raises it.
 | `reachable.prometheus` | boolean or null | Whether the run's Prometheus was ready; `null` if it deployed none, or the check didn't run |
 | `pairs` | list | Each planned pair: `test_id`, `source_node`, `target_node`, `started` (its pods were deployed), `pods` (each role's pod name, or `null`), `findings` (its Robot output, relative to the run's directory, or `null`) and `down` |
 | `pods` | list | Each run-owned pod: `name`, `component`, `test_id`, `node`, `phase`, `ready`, `ip`, `reason`, `message`, and `containers`, each with `name`, `state`, `reason`, `exit_code`, `restarts`, `last_state`, `last_reason` and `last_exit_code` |
+| `footprint` | object or null | What the run found, added and left, below; `null` for a run that recorded none |
 
 The anomaly kinds:
 
@@ -766,6 +767,24 @@ The anomaly kinds:
 A pair is `down` when its pods were deployed and one is missing, a container of it exited
 non-zero, or an anomaly concerns its pods or its nodes. A client that exited non-zero is
 the test's own result, so it is not an anomaly, but its pair is down.
+
+#### The run's footprint
+
+`footprint` says what the run touched in the cluster. Each object in it has `kind`,
+`namespace`, `name`, `run_id`, `component`, `test_id` and `used`.
+
+| Field | What it holds |
+| --- | --- |
+| `found.in_cluster` | What the cluster runs of its own, found by its Service before the run deployed anything: a `node-exporter`, `kube-state-metrics` or a `prometheus`, each with `kind`, `namespace`, `service` and `used`. The run's Prometheus scrapes a supporting exporter, so that one is `used`. An existing Prometheus isn't used yet, since `auto` falls back to `managed`. |
+| `found.earlier_runs` | What earlier runs left in the run's namespace, such as a node-exporter or a kept Prometheus. `used` is `true` for a node-exporter this run used instead of deploying its own. |
+| `added` | What the run created, in order: its node-exporter, its Prometheus, the preflight's probe pods and the tests' pods. |
+| `left` | The run's objects still there once cleanup is done. This is written into `diagnostics.json` a second time, after phase 11. A run that kept its evidence lists exactly what it kept. A passing run lists its owner and definition, which `submit` removes once it has fetched the artifacts, and its kept Prometheus. |
+| `left_unknown` | Why `left` is `null` after cleanup, if it couldn't be listed |
+
+`found` is `null` if the run stopped before it looked, and `left` is `null` if the run's
+cleanup didn't get that far. The run lists only what its service account may list:
+ConfigMaps, Pods, Services and DaemonSets. Its Prometheus's Deployment is recorded when
+the run creates it, and a run never deletes it.
 
 ## Exit codes
 
