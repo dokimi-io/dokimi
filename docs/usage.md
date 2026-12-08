@@ -777,14 +777,15 @@ the test's own result, so it is not an anomaly, but its pair is down.
 | --- | --- |
 | `found.in_cluster` | What the cluster runs of its own, found by its Service before the run deployed anything: a `node-exporter`, `kube-state-metrics` or a `prometheus`, each with `kind`, `namespace`, `service` and `used`. The run's Prometheus scrapes a supporting exporter, so that one is `used`. An existing Prometheus isn't used yet, since `auto` falls back to `managed`. |
 | `found.earlier_runs` | What earlier runs left in the run's namespace, such as a node-exporter or a kept Prometheus. `used` is `true` for a node-exporter this run used instead of deploying its own. |
-| `added` | What the run created, in order: its node-exporter, its Prometheus, the preflight's probe pods and the tests' pods. |
+| `added` | What the run created, in order: the run-start lock, its node-exporter, its Prometheus, the preflight's probe pods and the tests' pods. |
 | `left` | The run's objects still there once cleanup is done. This is written into `diagnostics.json` a second time, after phase 11. A run that kept its evidence lists exactly what it kept. A passing run lists its owner and definition, which `submit` removes once it has fetched the artifacts, and its kept Prometheus. |
 | `left_unknown` | Why `left` is `null` after cleanup, if it couldn't be listed |
 
 `found` is `null` if the run stopped before it looked, and `left` is `null` if the run's
 cleanup didn't get that far. The run lists only what its service account may list:
-ConfigMaps, Pods, Services and DaemonSets. Its Prometheus's Deployment is recorded when
-the run creates it, and a run never deletes it.
+ConfigMaps, Pods, Services and DaemonSets. What it can't list is known from what the run
+created and deleted: its Prometheus's Deployment, which a run never deletes, is left, and
+the run-start lock's Lease, which the claim takes and releases, is added but not left.
 
 ## Exit codes
 

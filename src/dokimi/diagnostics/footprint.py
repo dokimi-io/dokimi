@@ -14,9 +14,10 @@ Part of ``diagnostics.json`` (M2-11). Three moments, three sources:
   run that kept its evidence lists exactly what it kept.
 
 What is listed is what the Job's service account may list (``deploy/rbac.yaml``):
-ConfigMaps, Pods, Services and DaemonSets. A Deployment it can't list, so the managed
-Prometheus's Deployment is known from its creation, and a run never deletes it: it is in
-*left* for as long as its Service and ConfigMap are.
+ConfigMaps, Pods, Services and DaemonSets. What it can't list is known from its creation
+and its deletion through :class:`RecordingResources`: the managed Prometheus's
+Deployment, which a run never deletes, is left, and the run-start lock's Lease, which the
+claim releases, is not.
 """
 
 from __future__ import annotations
@@ -96,6 +97,8 @@ class Footprint:
     left: list[RunObject] | None = None
     #: Why *left* is ``None`` after phase 11, if it is.
     left_unknown: str = ""
+    #: What the run itself deleted, by kind, namespace and name: never left.
+    deleted: set[tuple[str, str, str]] = field(default_factory=set)
 
     def add(self, entries: Iterable[RunObject]) -> None:
         """Add what is not in *added* yet, keeping the order it was first seen in."""
@@ -117,9 +120,17 @@ class Footprint:
         ]
 
     def record_left(self, listed: Sequence[RunObject]) -> None:
-        """*left*: what is listed now, and what was added that can't be listed."""
+        """*left*: what is listed now, and what was added that can't be listed.
+
+        Of what can't be listed, what the run deleted itself is not left, such as the
+        run-start lock's Lease, which the claim takes and releases.
+        """
         listable = {kind.kind for kind in LISTED_KINDS}
-        unlisted = [entry for entry in self.added if entry.kind not in listable]
+        unlisted = [
+            entry
+            for entry in self.added
+            if entry.kind not in listable and entry.key not in self.deleted
+        ]
         self.left = sorted([*listed, *unlisted], key=lambda entry: entry.key)
 
     def to_document(self) -> dict[str, Any]:
@@ -234,3 +245,4 @@ class RecordingResources:
         resource_version: str | None = None,
     ) -> None:
         self._inner.delete(kind, namespace, name, uid=uid, resource_version=resource_version)
+        self.footprint.deleted.add((kind.kind, namespace, name))

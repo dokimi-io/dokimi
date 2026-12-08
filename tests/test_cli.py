@@ -2591,6 +2591,9 @@ def test_a_run_that_kept_its_evidence_lists_exactly_what_it_kept(
     kinds = {(entry["kind"], entry["component"]) for entry in left}
     assert ("DaemonSet", "node-exporter") not in kinds
     assert ("Deployment", "prometheus") in kinds
+    # The run-start lock was taken and released by the claim: added, and not left.
+    assert "Lease" in {entry["kind"] for entry in footprint(tmp_path)["added"]}
+    assert "Lease" not in {kind for kind, _ in kinds}
 
 
 def test_a_passing_run_leaves_no_test_pods(

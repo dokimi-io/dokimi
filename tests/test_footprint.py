@@ -177,3 +177,21 @@ def test_without_a_footprint_the_snapshot_lists_nothing_more(tmp_path: Path) -> 
 
     assert diagnostics.footprint is None
     assert json.loads(diagnostics.to_json())["footprint"] is None
+
+
+def test_what_the_run_deleted_itself_is_not_left() -> None:
+    # The run-start lock: a Lease the claim takes and releases, which the Job can't list.
+    from dokimi.k8s.resources import LEASE  # noqa: PLC0415
+
+    footprint = Footprint()
+    fake = FakeResources()
+    resources = RecordingResources(fake, RUN, footprint)
+    lock = _manifest("dokimi-run-lock", RUN, component="run-lock")
+    lock["metadata"]["namespace"] = "dokimi"
+    created = resources.create(LEASE, "dokimi", lock)
+    resources.delete(LEASE, "dokimi", "dokimi-run-lock", uid=created["metadata"]["uid"])
+
+    footprint.record_left([])
+
+    assert [entry.kind for entry in footprint.added] == ["Lease"]
+    assert footprint.left == []
