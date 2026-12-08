@@ -53,11 +53,13 @@ from dokimi.model import (
     TestType,
     Unit,
 )
+from dokimi.testtypes import check_parameters
 
 __all__ = [
     "RUN_NETWORK_TEST",
     "criterion_from_keyword",
     "criterion_keyword_names",
+    "PARAMETERS_ARGUMENT",
     "parse_robot",
     "render_robot",
 ]
@@ -76,6 +78,12 @@ _VARIABLES = {
 #: Carried through the suite so a Robot-authored test can say the same things a YAML one
 #: can. Optional, because both have a decided default.
 _OPTIONAL_VARIABLES = ("MONITORING_MODE", "RESULTS_DIRECTORY")
+
+#: The test type's own parameters, ``spec.test.parameters`` in YAML: a dictionary variable,
+#: ``&{TEST_PARAMETERS}    warmup=5s``, that ``Run Network Test`` is passed as named
+#: arguments. Both are there exactly when the definition sets a parameter.
+PARAMETERS_VARIABLE = "TEST_PARAMETERS"
+PARAMETERS_ARGUMENT = f"&{{{PARAMETERS_VARIABLE}}}"
 
 #: The arguments ``Run Network Test`` is rendered with. They reference the variables and
 #: nothing else, because the variables are what the parser reads: a literal like
@@ -105,6 +113,15 @@ _SUPPORTED = (
     "*** Settings ***; the suite variables in *** Variables ***; and exactly one test case "
     f"that calls {_RUN_NETWORK_TEST} and the criterion keywords"
 )
+
+_TEST_ARGUMENT_LINES = [
+    "    ...    type=${TEST_TYPE}",
+    "    ...    protocol=${PROTOCOL}",
+    "    ...    source=${SOURCE_NODE}",
+    "    ...    target=${TARGET_NODE}",
+    "    ...    bandwidth=${TARGET_BANDWIDTH}",
+    "    ...    duration=${TEST_DURATION}",
+]
 
 #: The suite metadata that says which version of the format a suite is written in.
 API_VERSION_METADATA = "apiVersion"
@@ -142,16 +159,20 @@ def render_robot(definition: TestDefinition) -> str:
         f"${{TARGET_BANDWIDTH}}    {definition.target_bandwidth}",
         f"${{MONITORING_MODE}}     {definition.monitoring_mode.value}",
         f"${{RESULTS_DIRECTORY}}   {definition.results_directory}",
+        *(
+            [
+                f"{PARAMETERS_ARGUMENT}     "
+                + "    ".join(f"{name}={value}" for name, value in definition.parameters.items())
+            ]
+            if definition.parameters
+            else []
+        ),
         "",
         "*** Test Cases ***",
         definition.name,
         "    Run Network Test",
-        "    ...    type=${TEST_TYPE}",
-        "    ...    protocol=${PROTOCOL}",
-        "    ...    source=${SOURCE_NODE}",
-        "    ...    target=${TARGET_NODE}",
-        "    ...    bandwidth=${TARGET_BANDWIDTH}",
-        "    ...    duration=${TEST_DURATION}",
+        *_TEST_ARGUMENT_LINES,
+        *([f"    ...    {PARAMETERS_ARGUMENT}"] if definition.parameters else []),
         "",
     ]
     for row in columns:
@@ -182,9 +203,20 @@ def parse_robot(source: str) -> TestDefinition:
             f"not {suite.network_test_calls} times"
         )
 
+    if suite.parameters is not None and not suite.passes_parameters:
+        raise ConfigError(
+            f"{PARAMETERS_ARGUMENT} is set in *** Variables *** but not passed to "
+            f"{_RUN_NETWORK_TEST}, where it takes effect"
+        )
+    if suite.parameters is None and suite.passes_parameters:
+        raise ConfigError(
+            f"{_RUN_NETWORK_TEST} is passed {PARAMETERS_ARGUMENT}, which *** Variables *** "
+            "doesn't set"
+        )
+
     variables = suite.variables
     labels, annotations = _labels_and_annotations(suite)
-    return TestDefinition(
+    definition = TestDefinition(
         name=suite.documentation or suite.test_name,
         source_node=variables["SOURCE_NODE"],
         target_node=variables["TARGET_NODE"],
@@ -201,7 +233,14 @@ def parse_robot(source: str) -> TestDefinition:
         results_directory=variables.get("RESULTS_DIRECTORY") or DEFAULT_RESULTS_DIRECTORY,
         labels=labels,
         annotations=annotations,
+        parameters=suite.parameters or {},
     )
+    if definition.parameters:
+        try:
+            check_parameters(definition)
+        except ConfigError as error:
+            raise ConfigError(f"{PARAMETERS_ARGUMENT}: {error}") from None
+    return definition
 
 
 def _labels_and_annotations(suite: _Suite) -> tuple[dict[str, str], dict[str, str]]:
@@ -248,8 +287,12 @@ class _Suite:
     #: Suite metadata by name: its value, and the line it is on.
     metadata: dict[str, tuple[str, int]] = field(default_factory=dict)
     variables: dict[str, str] = field(default_factory=dict)
+    #: ``&{TEST_PARAMETERS}``, if the suite sets it.
+    parameters: dict[str, str] | None = None
     test_name: str | None = None
     network_test_calls: int = 0
+    #: Whether ``Run Network Test`` is passed ``&{TEST_PARAMETERS}``.
+    passes_parameters: bool = False
     criteria: list[Criterion] = field(default_factory=list)
 
 
@@ -304,11 +347,15 @@ def _read(model: Any) -> _Suite:
             for statement in _body(node):
                 if type(statement).__name__ != "Variable":
                     raise ConfigError(_unsupported(statement, _describe(statement)))
+                if str(statement.name).strip().startswith("&{"):
+                    suite.parameters = _parameters(statement, suite.parameters)
+                    continue
                 name, values = _variable(statement)
                 if name not in known:
                     raise ConfigError(
                         f"line {statement.lineno}: unknown variable ${{{name}}}. Accepted "
-                        "variables are: " + ", ".join(f"${{{v}}}" for v in sorted(known))
+                        "variables are: "
+                        + ", ".join([*(f"${{{v}}}" for v in sorted(known)), PARAMETERS_ARGUMENT])
                     )
                 if name in suite.variables:
                     raise ConfigError(f"line {statement.lineno}: ${{{name}}} is set twice")
@@ -351,6 +398,9 @@ def _test_statement(statement: Any, suite: _Suite) -> None:
     arguments = [str(argument) for argument in statement.args]
 
     if normalised == _normalise(_RUN_NETWORK_TEST):
+        passes_parameters = PARAMETERS_ARGUMENT in arguments
+        if passes_parameters:
+            arguments.remove(PARAMETERS_ARGUMENT)
         if set(arguments) != _RUN_NETWORK_TEST_ARGUMENTS or len(arguments) != len(
             _RUN_NETWORK_TEST_ARGUMENTS
         ):
@@ -358,8 +408,10 @@ def _test_statement(statement: Any, suite: _Suite) -> None:
                 f"line {statement.lineno}: {_RUN_NETWORK_TEST} must be called with exactly "
                 "these arguments, which take their values from the suite variables: "
                 + "    ".join(sorted(_RUN_NETWORK_TEST_ARGUMENTS))
+                + f", and {PARAMETERS_ARGUMENT} once if the suite sets the test type's parameters"
             )
         suite.network_test_calls += 1
+        suite.passes_parameters = passes_parameters
         return
 
     subject = _CRITERION_KEYWORDS.get(normalised)
@@ -555,6 +607,30 @@ def _variable(statement: Any) -> tuple[str, list[str]]:
     raw_name = (getattr(statement, "name", None) or "").strip()
     name = raw_name.removeprefix("${").removesuffix("=").strip().removesuffix("}")
     return name, [str(value) for value in getattr(statement, "value", ())]
+
+
+def _parameters(statement: Any, already: dict[str, str] | None) -> dict[str, str]:
+    """``&{TEST_PARAMETERS}``'s items, ``name=value`` each."""
+    raw_name = str(statement.name).strip().removesuffix("=").strip()
+    if raw_name != PARAMETERS_ARGUMENT:
+        raise ConfigError(
+            f"line {statement.lineno}: unknown variable {raw_name}. The one dictionary "
+            f"variable a suite may set is {PARAMETERS_ARGUMENT}, the test type's parameters"
+        )
+    if already is not None:
+        raise ConfigError(f"line {statement.lineno}: {PARAMETERS_ARGUMENT} is set twice")
+    parameters: dict[str, str] = {}
+    for item in (str(value) for value in getattr(statement, "value", ())):
+        name, equals, value = item.partition("=")
+        if not equals:
+            raise ConfigError(
+                f"line {statement.lineno}: {PARAMETERS_ARGUMENT} item {item!r} is not "
+                "name=value, such as warmup=5s"
+            )
+        if name in parameters:
+            raise ConfigError(f"line {statement.lineno}: {PARAMETERS_ARGUMENT} sets {name!r} twice")
+        parameters[name] = value
+    return parameters
 
 
 def _documentation(statement: Any) -> str:

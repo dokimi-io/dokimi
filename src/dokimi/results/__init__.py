@@ -42,6 +42,7 @@ from dokimi.k8s.ownership import format_timestamp
 from dokimi.measurement import RESULTS, Measurement
 from dokimi.model import TestDefinition
 from dokimi.planning import Plan
+from dokimi.testtypes import type_parameters
 from dokimi.validation import TestOutcome
 
 __all__ = [
@@ -96,6 +97,9 @@ TEST_COLUMNS: tuple[str, ...] = (
     # The definition's, as written: an object in JSONL, its JSON text in a CSV cell.
     "labels",
     "annotations",
+    # The test type's own parameters as the test ran them, defaults included: iperf2's
+    # warm-up is "0s" when it was disabled. An object, like the two above.
+    "parameters",
 )
 
 ASSERTION_COLUMNS: tuple[str, ...] = (
@@ -147,6 +151,7 @@ def records_for_tests(
     known in phase 11. So they are in ``run.json``, which is written then, and not here.
     """
     outcomes = {test.test_id: test for test in tests}
+    parameters = type_parameters(definition)
     records = []
     for pair in plan.pairs:
         test = outcomes.get(pair.test_id)
@@ -179,6 +184,7 @@ def records_for_tests(
             record[column] = _finite(value)
         record["labels"] = dict(definition.labels)
         record["annotations"] = dict(definition.annotations)
+        record["parameters"] = parameters
         records.append(record)
     return records
 

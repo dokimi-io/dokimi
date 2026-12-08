@@ -230,7 +230,12 @@ class ParameterSchema:
                     f"{self.test_type} parameter {parameter.name!r} is {text!r}. Accepted "
                     "values are: " + ", ".join(repr(choice) for choice in parameter.choices)
                 )
-            value = parameter.parse(text)
+            try:
+                value = parameter.parse(text)
+            except ConfigError as error:
+                raise ConfigError(
+                    f"{self.test_type} parameter {parameter.name!r} is {text!r}: {error}"
+                ) from None
             values[parameter.name] = value
             written[parameter.name] = value.value if isinstance(value, enum.Enum) else str(value)
         return TestParameters(MappingProxyType(values), MappingProxyType(written))

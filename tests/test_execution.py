@@ -339,10 +339,11 @@ def run(
     context: RunContext | None = None,
     plugin: Any = None,
     read_metrics: Any = None,
+    parameters: dict[str, str] | None = None,
     **overrides: str,
 ) -> Any:
     clock = Clock()
-    arguments = {
+    arguments: dict[str, str] = {
         "test_type": "iperf2",
         "protocol": "udp",
         "source": "worker-01",
@@ -366,6 +367,7 @@ def run(
             server_ip=SERVER_IP,
             client_ip=CLIENT_IP,
         ),
+        parameters=parameters,
         **arguments,
     )
 
@@ -491,3 +493,20 @@ def test_a_client_pod_that_disappears_loses_the_test() -> None:
 
     with pytest.raises(WorkloadLostError, match="disappeared before it finished"):
         run(kubelet, trigger)
+
+
+def test_the_test_types_parameters_reach_its_pods() -> None:
+    # A disabled warm-up: the pods are budgeted without one, and the client runs none.
+    kubelet = owned(Kubelet())
+    result = run(kubelet, client_finishes(kubelet), parameters={"warmup": "0s"})
+
+    pods = kubelet.list(POD, f"{RUN_ID_LABEL}={RUN_ID}", NAMESPACE)
+    expected = workload_budget(5.0, warmup_seconds=0.0).active_deadline_seconds
+    assert {pod["spec"]["activeDeadlineSeconds"] for pod in pods} == {expected}
+    assert result.run_metadata["warmup_duration_seconds"] == "0"
+
+
+def test_a_field_of_the_test_given_as_a_parameter_is_refused() -> None:
+    kubelet = owned(Kubelet())
+    with pytest.raises(ConfigError, match="arguments of the test, not parameters"):
+        run(kubelet, client_finishes(kubelet), parameters={"duration": "1s"})

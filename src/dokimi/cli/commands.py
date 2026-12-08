@@ -1596,6 +1596,8 @@ def _describe(console: Console, definition: TestDefinition) -> None:
     console.say(f"  test        {definition.test_type.value} over {definition.protocol.value}")
     console.say(f"  duration    {definition.duration}")
     console.say(f"  bandwidth   {definition.target_bandwidth}")
+    if definition.parameters:
+        console.say(f"  parameters  {_pairs(definition.parameters)}")
     console.say(f"  monitoring  {definition.monitoring_mode.value}")
     console.say(f"  results     {definition.results_directory}")
     if definition.labels:

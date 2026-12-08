@@ -33,6 +33,7 @@ from dokimi.k8s.ownership import OWNER_COMPONENT, owner_manifest
 from dokimi.model import TestDefinition
 from dokimi.run_identity import RunId
 from dokimi.run_images import job_environment
+from dokimi.testtypes import warmup_seconds_for
 from dokimi.testtypes.interface import WorkloadImage
 
 if TYPE_CHECKING:
@@ -81,7 +82,8 @@ def definition_file_name(source_suffix: str) -> str:
 
 def job_deadline_seconds(definition: TestDefinition) -> int:
     """``activeDeadlineSeconds`` for the run's Job: its :class:`JobBudget`."""
-    return job_budget_for(definition).active_deadline_seconds
+    budget = job_budget_for(definition, warmup_seconds=warmup_seconds_for(definition))
+    return budget.active_deadline_seconds
 
 
 def render_manifests(
