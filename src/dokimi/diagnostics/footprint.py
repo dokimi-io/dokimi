@@ -27,7 +27,12 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from dokimi.k8s.identity import COMPONENT_LABEL, MANAGED_BY, MANAGED_BY_LABEL, RUN_ID_LABEL
-from dokimi.k8s.ownership import TEST_ID_LABEL, find_run_owned
+from dokimi.k8s.ownership import (
+    ORCHESTRATOR_COMPONENT,
+    TEST_ID_LABEL,
+    is_run_owned,
+    run_selector,
+)
 from dokimi.k8s.resources import (
     CONFIG_MAP,
     DAEMON_SET,
@@ -65,6 +70,9 @@ class RunObject:
     test_id: str = ""
     #: For something found: whether this run used it, as a run reuses a node-exporter.
     used: bool = False
+    #: The object that controls it, ``<kind>/<name>``, such as a node-exporter pod's
+    #: DaemonSet: it goes with that one. ``""`` if none does.
+    controller: str = ""
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -131,7 +139,11 @@ class Footprint:
             for entry in self.added
             if entry.kind not in listable and entry.key not in self.deleted
         ]
-        self.left = sorted([*listed, *unlisted], key=lambda entry: entry.key)
+        # A pod whose controller the run deleted is going with it, though the garbage
+        # collector may not have marked it yet: the node-exporter's, right after cleanup.
+        going = {f"{kind}/{name}" for kind, namespace, name in self.deleted}
+        staying = [entry for entry in listed if entry.controller not in going]
+        self.left = sorted([*staying, *unlisted], key=lambda entry: entry.key)
 
     def to_document(self) -> dict[str, Any]:
         def rows(entries: Sequence[Any] | None) -> list[dict[str, Any]] | None:
@@ -176,31 +188,49 @@ def owned_by(
 ) -> list[RunObject]:
     """The run-owned objects in *namespace* the Job may list: *run_id*'s, or every run's.
 
-    One already being deleted is left out: it is on its way, not left.
+    As :func:`~dokimi.k8s.ownership.find_run_owned` finds them, without the orchestrator,
+    and with each one's controller. One already being deleted is left out: it is on its
+    way, not left.
     """
-    found = find_run_owned(resources, run_id, namespace=namespace, kinds=LISTED_KINDS)
-    return sorted(
-        (
-            RunObject(
-                kind=item.kind.kind,
-                namespace=item.namespace,
-                name=item.name,
-                run_id=item.run_id,
-                component=item.component or "",
-                test_id=item.test_id or "",
+    found: list[RunObject] = []
+    for kind in LISTED_KINDS:
+        for item in resources.list(kind, run_selector(run_id), namespace):
+            metadata = item.get("metadata") or {}
+            labels = metadata.get("labels") or {}
+            if (
+                not is_run_owned(item, run_id)
+                or labels.get(COMPONENT_LABEL) == ORCHESTRATOR_COMPONENT
+                or metadata.get("deletionTimestamp")
+            ):
+                continue
+            controller = next(
+                (
+                    f"{reference.get('kind')}/{reference.get('name')}"
+                    for reference in metadata.get("ownerReferences") or ()
+                    if reference.get("controller")
+                ),
+                "",
             )
-            for item in found
-            if not item.terminating
-        ),
-        key=lambda entry: entry.key,
-    )
+            found.append(
+                RunObject(
+                    kind=kind.kind,
+                    namespace=metadata.get("namespace", namespace),
+                    name=metadata["name"],
+                    run_id=labels[RUN_ID_LABEL],
+                    component=labels.get(COMPONENT_LABEL, ""),
+                    test_id=labels.get(TEST_ID_LABEL, ""),
+                    controller=controller,
+                )
+            )
+    return sorted(found, key=lambda entry: entry.key)
 
 
 class RecordingResources:
     """A :class:`ResourceClient` that writes down every object it creates for *run_id*.
 
-    Everything else is passed through as it is. What the cluster doesn't label as this
-    run's, such as the claim's Lease, is not part of the run's footprint.
+    It writes down what it deletes too, so that what the run removed itself, such as the
+    run-start lock's Lease, is never counted as left. Everything else is passed through
+    as it is. An object not labelled as this run's is not part of its footprint.
     """
 
     def __init__(self, inner: ResourceClient, run_id: RunId, footprint: Footprint) -> None:

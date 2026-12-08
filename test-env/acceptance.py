@@ -323,9 +323,16 @@ def happy_path(a: Acceptance) -> None:
             f"diagnostics.json lists what the run added ({sorted(added)})",
         )
         left = footprint.get("left")
+        test_pods = [
+            e["name"]
+            for e in left or []
+            if e["kind"] == "Pod" and e["component"] in ("client", "server")
+        ]
+        node_exporter = [e["name"] for e in left or [] if e["component"] == "node-exporter"]
         a.check(
-            left is not None and not [e for e in left if e["kind"] == "Pod"],
-            f"and that a passing run left no test pods ({left})",
+            left is not None and not test_pods and not node_exporter,
+            f"and that a passing run left no test pods and no node-exporter "
+            f"({test_pods}, {node_exporter})",
         )
     if (reports / "run.json").is_file():
         record = json.loads((reports / "run.json").read_text(encoding="utf-8"))

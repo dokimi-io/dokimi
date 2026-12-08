@@ -2554,6 +2554,7 @@ def test_a_node_exporter_left_by_an_earlier_run_is_found_and_used(
         "component": "node-exporter",
         "test_id": "",
         "used": True,
+        "controller": "",
     } in recorded_footprint["found"]["earlier_runs"]
     # Reused, not deployed a second time.
     assert "DaemonSet" not in {entry["kind"] for entry in recorded_footprint["added"]}

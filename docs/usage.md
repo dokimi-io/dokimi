@@ -771,7 +771,8 @@ the test's own result, so it is not an anomaly, but its pair is down.
 #### The run's footprint
 
 `footprint` says what the run touched in the cluster. Each object in it has `kind`,
-`namespace`, `name`, `run_id`, `component`, `test_id` and `used`.
+`namespace`, `name`, `run_id`, `component`, `test_id`, `used`, and `controller`: the
+object it goes with, as `<kind>/<name>`, such as a node-exporter pod's DaemonSet.
 
 | Field | What it holds |
 | --- | --- |

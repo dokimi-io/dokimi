@@ -195,3 +195,32 @@ def test_what_the_run_deleted_itself_is_not_left() -> None:
 
     assert [entry.kind for entry in footprint.added] == ["Lease"]
     assert footprint.left == []
+
+
+def test_a_pod_whose_controller_the_run_deleted_is_not_left() -> None:
+    # Right after cleanup the node-exporter's pods are still listed: the garbage collector
+    # hasn't marked them yet. They go with their DaemonSet, which the run deleted.
+    fake = FakeResources()
+    footprint = Footprint()
+    resources = RecordingResources(fake, RUN, footprint)
+    daemon_set = resources.create(
+        DAEMON_SET, NAMESPACE, _manifest("ne", RUN, component="node-exporter")
+    )
+    pod = _manifest("ne-x2k", RUN, component="node-exporter")
+    pod["metadata"]["ownerReferences"] = [{"kind": "DaemonSet", "name": "ne", "controller": True}]
+    fake.put(POD, NAMESPACE, pod)
+    kept = _manifest("prom-7d9", RUN, component="prometheus")
+    kept["metadata"]["ownerReferences"] = [
+        {"kind": "ReplicaSet", "name": "prom", "controller": True}
+    ]
+    fake.put(POD, NAMESPACE, kept)
+    resources.delete(DAEMON_SET, NAMESPACE, "ne", uid=daemon_set["metadata"]["uid"])
+
+    listed = owned_by(fake, NAMESPACE, RUN)
+    footprint.record_left(listed)
+
+    assert {entry.name: entry.controller for entry in listed} == {
+        "ne-x2k": "DaemonSet/ne",
+        "prom-7d9": "ReplicaSet/prom",
+    }
+    assert [entry.name for entry in footprint.left or []] == ["prom-7d9"]
