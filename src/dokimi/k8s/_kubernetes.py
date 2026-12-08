@@ -12,12 +12,9 @@ spellings it is holding.
 
 from __future__ import annotations
 
-import calendar
-import math
-import re
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
@@ -25,9 +22,10 @@ from kubernetes import client, config
 from kubernetes.client.exceptions import ApiException
 from kubernetes.config.config_exception import ConfigException
 from urllib3.exceptions import HTTPError as TransportError
-from urllib3.exceptions import ReadTimeoutError
+from urllib3.exceptions import ProtocolError, ReadTimeoutError
 
 from dokimi.k8s.cluster import ClusterError
+from dokimi.k8s.log_follow import LogCursor, lines
 from dokimi.k8s.port_forward import Channel
 from dokimi.k8s.resources import (
     REQUEST_TIMEOUT_SECONDS,
@@ -35,7 +33,7 @@ from dokimi.k8s.resources import (
     bounded_api_client,
 )
 
-__all__ = ["LOG_READ_TIMEOUT_SECONDS", "KubernetesCluster"]
+__all__ = ["LOG_READ_TIMEOUT_SECONDS", "LOG_REOPENS_AFTER_A_DROP", "KubernetesCluster"]
 
 _NOT_FOUND = 404
 
@@ -44,10 +42,10 @@ _NOT_FOUND = 404
 #: proxy dropped without closing is noticed.
 LOG_READ_TIMEOUT_SECONDS = 60.0
 
-#: How far before the last line seen a reopened stream starts. ``since_seconds`` is whole
-#: seconds, counted by the kubelet from when it is asked, and the last line reached the CLI
-#: a moment after the node wrote it; this covers both, and the cursor drops the overlap.
-_RESUME_MARGIN_SECONDS = 10
+#: How many times in a row a followed log is opened again after its connection dropped
+#: with nothing new read in between. A proxy that resets idle connections drops one now and
+#: then; a connection that drops every time it is opened is gone, and is an error.
+LOG_REOPENS_AFTER_A_DROP = 3
 
 
 class KubernetesCluster:
@@ -162,12 +160,17 @@ class KubernetesCluster:
         A run can be quiet for as long as its tests take, but every read is bounded, by
         :data:`LOG_READ_TIMEOUT_SECONDS`: ``kubernetes`` 37 accepts no unbounded one. A
         read that times out is not an error. The stream is opened again, from a little
-        before the last line seen, and :class:`_LogCursor` drops what was already
-        yielded, so no line is printed twice or lost: ``submit`` and ``attach`` extract the
-        run's artifacts from this log.
+        before the last line seen, and :class:`~dokimi.k8s.log_follow.LogCursor` drops
+        what was already yielded, so no line is printed twice or lost: ``submit`` and
+        ``attach`` extract the run's artifacts from this log.
+
+        A connection that drops mid-stream is opened again the same way, up to
+        :data:`LOG_REOPENS_AFTER_A_DROP` times in a row without a new line in between; after
+        that it is a :class:`ClusterError`.
         """
         what = f"streaming logs from {pod}"
-        cursor = _LogCursor()
+        cursor = LogCursor()
+        drops = 0
         while True:
             since = cursor.since_seconds(self._clock())
             try:
@@ -185,16 +188,23 @@ class KubernetesCluster:
             except ApiException as error:
                 raise ClusterError(_explain(error, what)) from error
             cursor.reopened()
+            followed = cursor.followed
             try:
                 # The connection can drop mid-stream, long after the call above succeeded.
                 with _transport(what):
                     try:
-                        for line in _lines(response.stream()):
+                        for line in lines(response.stream()):
                             admitted = cursor.admit(line, self._clock())
                             if admitted is not None:
                                 yield admitted
                     except ReadTimeoutError:
                         continue  # quiet for a while, not gone: open it again
+                    except ProtocolError:
+                        # Counted from the last stream that read a new line.
+                        drops = 1 if cursor.followed > followed else drops + 1
+                        if drops <= LOG_REOPENS_AFTER_A_DROP:
+                            continue  # dropped, perhaps by a proxy: open it again
+                        raise
                     return
             finally:
                 response.release_conn()
@@ -317,89 +327,6 @@ def _transport(what: str) -> Iterator[None]:
         raise ClusterError(
             f"{what}: lost contact with the Kubernetes API server ({type(error).__name__}: {error})"
         ) from error
-
-
-def _lines(chunks: Iterable[bytes]) -> Iterator[str]:
-    """Lines from HTTP chunks.
-
-    One chunk can hold many lines, and a line, or a character inside it, can be split
-    across two. So the bytes are buffered and split on newlines before anything is decoded.
-    """
-    pending = b""
-    for chunk in chunks:
-        *lines, pending = (pending + chunk).split(b"\n")
-        for line in lines:
-            yield line.decode("utf-8", errors="replace")
-    if pending:
-        yield pending.decode("utf-8", errors="replace")
-
-
-#: The kubelet's prefix with ``timestamps=True``: RFC 3339 in UTC, with up to nine
-#: fractional digits and trailing zeros dropped, then one space.
-_TIMESTAMP = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z(?: |$)")
-
-
-def _split_timestamp(line: str) -> tuple[int | None, str]:
-    """A log line's timestamp, in nanoseconds since the epoch, and the line without it."""
-    match = _TIMESTAMP.match(line)
-    if match is None:
-        return None, line
-    seconds = calendar.timegm(time.strptime(match[1], "%Y-%m-%dT%H:%M:%S"))
-    nanoseconds = int((match[2] or "").ljust(9, "0"))
-    return seconds * 1_000_000_000 + nanoseconds, line[match.end() :]
-
-
-class _LogCursor:
-    """Where a followed log has got to, so that a reopened stream carries on from there.
-
-    A stream reopened with ``since_seconds`` starts somewhat before the last line yielded,
-    and replays what was already seen, in the same order. So after reopening, lines are
-    dropped until that last line has come by again, as many times as it was yielded in a
-    row, and everything after it is new. Matching the whole line, timestamp included, and
-    not comparing timestamps, is what keeps a line whose timestamp is out of order: the
-    runtime stamps stdout and stderr separately.
-
-    Should the replay start after that last line after all, the first line stamped later
-    than any yielded so far ends the replay. A line without a timestamp is passed through as it is.
-    """
-
-    def __init__(self) -> None:
-        self._last: str | None = None  # the last line yielded, timestamp included
-        self._newest = 0  # the latest timestamp yielded, which need not be the last's
-        self._repeats = 0  # how many times in a row it was yielded
-        self._received: float | None = None  # when, on the CLI's clock, it arrived
-        self._replaying = False
-        self._matched = 0
-
-    def since_seconds(self, now: float) -> int | None:
-        """How far back a reopened stream should start; ``None`` for the beginning."""
-        if self._received is None:
-            return None
-        return math.ceil(now - self._received) + _RESUME_MARGIN_SECONDS
-
-    def reopened(self) -> None:
-        self._replaying = self._last is not None
-        self._matched = 0
-
-    def admit(self, line: str, now: float) -> str | None:
-        """*line* without its timestamp if it's new, else ``None``."""
-        stamp, text = _split_timestamp(line)
-        if stamp is None:
-            return text
-        if self._replaying:
-            if stamp <= self._newest:
-                if line == self._last:
-                    self._matched += 1
-                    self._replaying = self._matched < self._repeats
-                return None
-            self._replaying = False
-        if line == self._last:
-            self._repeats += 1
-        else:
-            self._last, self._repeats = line, 1
-        self._newest = max(self._newest, stamp)
-        self._received = now
-        return text
 
 
 def _name(manifest: Mapping[str, Any]) -> str:

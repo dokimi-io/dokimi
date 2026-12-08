@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -21,12 +20,12 @@ from kubernetes.client.exceptions import ApiException
 from urllib3.exceptions import MaxRetryError, ProtocolError, ReadTimeoutError
 
 from dokimi.k8s._kubernetes import (
-    _RESUME_MARGIN_SECONDS,
     LOG_READ_TIMEOUT_SECONDS,
+    LOG_REOPENS_AFTER_A_DROP,
     KubernetesCluster,
-    _split_timestamp,
 )
 from dokimi.k8s.cluster import ClusterError
+from dokimi.k8s.log_follow import RESUME_MARGIN_SECONDS
 from dokimi.k8s.resources import REQUEST_TIMEOUT_SECONDS
 
 NAMESPACE = {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "ns"}}
@@ -66,12 +65,12 @@ class CoreApi:
 
 
 class DroppingStream:
-    """A log stream whose connection drops after one line."""
+    """A log stream whose connection drops after one line, the same line every time."""
 
     released = False
 
     def stream(self) -> Iterator[bytes]:
-        yield b"phase 2\n"
+        yield b"2026-11-24T10:00:00Z phase 2\n"
         raise ProtocolError("Connection broken: IncompleteRead")
 
     def release_conn(self) -> None:
@@ -109,7 +108,8 @@ def test_an_unreachable_api_server_is_a_cluster_error() -> None:
         adapter(core).find_pod("ns", "a=b")
 
 
-def test_a_log_stream_that_drops_is_a_cluster_error_and_releases_its_connection() -> None:
+def test_a_log_stream_that_keeps_dropping_is_a_cluster_error_and_releases_its_connection() -> None:
+    # Reopened after each drop, but every new stream drops before reading anything new.
     core = CoreApi()
     received: list[str] = []
 
@@ -118,6 +118,8 @@ def test_a_log_stream_that_drops_is_a_cluster_error_and_releases_its_connection(
             received.append(line)
 
     assert received == ["phase 2"]
+    assert core.calls.count("read_namespaced_pod_log") == 1 + LOG_REOPENS_AFTER_A_DROP
+    assert DroppingStream.released
     assert DroppingStream.released
 
 
@@ -270,7 +272,7 @@ def test_a_quiet_run_is_followed_on_without_a_line_twice_or_lost() -> None:
     assert first["timestamps"] is True
     assert "since_seconds" not in first
     # Nothing has passed on the clock: the margin alone.
-    assert second["since_seconds"] == _RESUME_MARGIN_SECONDS
+    assert second["since_seconds"] == RESUME_MARGIN_SECONDS
 
 
 def test_a_reopened_stream_starts_from_when_the_last_line_arrived() -> None:
@@ -286,7 +288,7 @@ def test_a_reopened_stream_starts_from_when_the_last_line_arrived() -> None:
 
     _following(api, now)
 
-    assert api.asked[1]["since_seconds"] == 61 + _RESUME_MARGIN_SECONDS
+    assert api.asked[1]["since_seconds"] == 61 + RESUME_MARGIN_SECONDS
 
 
 def test_a_line_repeated_at_the_resume_point_is_neither_doubled_nor_dropped() -> None:
@@ -325,31 +327,42 @@ def test_a_replay_that_starts_after_the_last_line_loses_nothing() -> None:
     assert _following(api, now=[0.0]) == ["a", "b"]
 
 
-def test_a_dropped_connection_while_reopened_is_still_a_cluster_error() -> None:
-    api = ReopeningApi(QuietStream(_stamped("2026-11-24T10:00:00Z a")), DroppingStream())
+class DroppedStream(ChunkedStream):
+    """Yields its chunks, then the connection drops, as a proxy resetting it would."""
+
+    def stream(self) -> Iterator[bytes]:
+        yield from self.chunks
+        raise ProtocolError("Connection broken: IncompleteRead")
+
+
+def test_a_dropped_connection_is_followed_on_without_a_line_twice_or_lost() -> None:
+    api = ReopeningApi(
+        DroppedStream(_stamped("2026-11-24T10:00:00Z a", "2026-11-24T10:00:01Z b")),
+        ChunkedStream(_stamped("2026-11-24T10:00:01Z b", "2026-11-24T10:00:02Z c")),
+    )
+
+    assert _following(api, now=[0.0]) == ["a", "b", "c"]
+    assert api.asked[1]["since_seconds"] == RESUME_MARGIN_SECONDS
+
+
+def test_drops_are_counted_from_the_last_stream_that_read_something_new() -> None:
+    # A drop on every stream is fine as long as each one moves the run on.
+    streams = [
+        DroppedStream(_stamped(*(f"2026-11-24T10:00:0{i}Z line {i}" for i in range(n + 1))))
+        for n in range(LOG_REOPENS_AFTER_A_DROP + 2)
+    ]
+    api = ReopeningApi(*streams, ChunkedStream())
+
+    assert _following(api, now=[0.0]) == [f"line {i}" for i in range(len(streams))]
+
+
+def test_a_connection_that_drops_every_time_it_is_opened_is_a_cluster_error() -> None:
+    same = _stamped("2026-11-24T10:00:00Z a")
+    api = ReopeningApi(*(DroppedStream(same) for _ in range(LOG_REOPENS_AFTER_A_DROP + 1)))
 
     with pytest.raises(ClusterError, match="lost contact"):
         _following(api, now=[0.0])
-
-
-#: 2026-11-24T10:00:00Z in nanoseconds since the epoch.
-_AT_TEN = int(datetime(2026, 11, 24, 10, tzinfo=UTC).timestamp()) * 1_000_000_000
-
-
-@pytest.mark.parametrize(
-    ("line", "expected"),
-    [
-        ("2026-11-24T10:00:00Z x", (_AT_TEN, "x")),
-        ("2026-11-24T10:00:00.5Z x", (_AT_TEN + 500_000_000, "x")),
-        ("2026-11-24T10:00:00.123456789Z  two spaces", (_AT_TEN + 123_456_789, " two spaces")),
-        ("2026-11-24T10:00:00Z", (_AT_TEN, "")),
-        ("no timestamp here", (None, "no timestamp here")),
-    ],
-)
-def test_the_kubelets_timestamp_is_read_and_removed(
-    line: str, expected: tuple[int | None, str]
-) -> None:
-    assert _split_timestamp(line) == expected
+    assert len(api.asked) == LOG_REOPENS_AFTER_A_DROP + 1
 
 
 # -- port-forward ---------------------------------------------------------------------------

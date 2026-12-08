@@ -14,8 +14,9 @@ license = { file = "LICENSE" }
 # uv.lock doesn't reach it. Every major release targets a new Kubernetes minor, and 37
 # showed one can break the client API too: it validates every call's arguments, and
 # refused the unbounded log read `submit` and `attach` followed a run with. So the bound
-# is raised one major at a time, once dokimi has run against it. The test-env workflow's
-# `installed` job installs the CLI the way users do, without the lock, to notice.
+# is raised one major at a time, once dokimi has run against it. The "Installed CLI"
+# workflow installs the CLI the way users do, without the lock, and looks daily for a major
+# above the cap; CI tests every major the bounds allow.
 dependencies = [
     "kubernetes>=35,<38",
     # 6.0.3 is the floor, the newest release, chosen the same way as the Python,

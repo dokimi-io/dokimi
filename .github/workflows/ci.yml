@@ -90,6 +90,35 @@ jobs:
       - name: Core library imports and its tests pass
         run: uv run pytest
 
+  kubernetes-majors:
+    # uv.lock pins one kubernetes release, but a CLI installed from PyPI resolves any major
+    # pyproject.toml allows. Each is tested here, the floor included, without a cluster:
+    # the adapters' tests and mypy are where a change in the client's API shows.
+    name: kubernetes ${{ matrix.kubernetes }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        kubernetes: ["35", "36", "37"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv sync --locked --all-extras
+      - name: Replace the locked kubernetes with the newest ${{ matrix.kubernetes }}.x
+        run: |
+          uv pip install "kubernetes==${{ matrix.kubernetes }}.*"
+          uv pip list | grep -E '^kubernetes '
+      # --no-sync, or uv run would put the locked version back.
+      - name: Type-check
+        run: uv run --no-sync mypy
+      - name: The adapters' tests
+        run: >-
+          uv run --no-sync pytest tests/test_cluster_adapter.py
+          tests/test_kubernetes_adapter.py tests/test_log_follow.py
+
   image:
     name: Orchestrator image builds and runs as non-root
     runs-on: ubuntu-24.04

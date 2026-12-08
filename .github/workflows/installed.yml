@@ -13,6 +13,11 @@
 #
 # On pull requests that change the code or its dependencies, and daily, since what breaks
 # it is someone else's release, not a commit of ours.
+#
+# The daily run tests the newest kubernetes the bounds allow, so a major above the cap
+# stays invisible until someone raises it. The `beyond-the-cap` job looks for one daily
+# and, if there is one, runs the adapters' tests and mypy against it. Informational: it
+# fails nothing, and its summary is the signal to raise the cap one major.
 
 name: Installed CLI
 
@@ -80,3 +85,49 @@ jobs:
         if: always()
         run: |
           if [ -f .test-env/profile ]; then test-env/test-env.sh down; fi
+
+  beyond-the-cap:
+    name: kubernetes beyond the cap
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: "0.12.18"
+
+      - name: Is there a kubernetes release above the cap?
+        id: newest
+        run: |
+          newest="$(curl -fsS https://pypi.org/pypi/kubernetes/json | jq -r .info.version)"
+          cap="$(grep -oE '"kubernetes>=[0-9]+,<[0-9]+"' pyproject.toml | grep -oE '<[0-9]+' | tr -d '<')"
+          echo "version=$newest" >> "$GITHUB_OUTPUT"
+          if [ "${newest%%.*}" -ge "$cap" ]; then
+            echo "beyond=true" >> "$GITHUB_OUTPUT"
+            echo "kubernetes $newest is out, above the cap of <$cap." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "kubernetes $newest is the newest release, below the cap of <$cap: nothing to test." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Install, with the newest kubernetes in place of the locked one
+        if: steps.newest.outputs.beyond == 'true'
+        run: |
+          uv sync --locked --all-extras
+          uv pip install "kubernetes==${{ steps.newest.outputs.version }}"
+
+      # --no-sync, or uv run would put the locked version back.
+      - name: The adapters' tests and mypy against it
+        if: steps.newest.outputs.beyond == 'true'
+        run: |
+          status=0
+          uv run --no-sync mypy || status=1
+          uv run --no-sync pytest tests/test_cluster_adapter.py tests/test_kubernetes_adapter.py tests/test_log_follow.py || status=1
+          if [ "$status" = 0 ]; then
+            echo "The adapters' tests and mypy pass: worth a full run before the cap is raised." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "The adapters' tests or mypy fail against it: see this job's log." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
