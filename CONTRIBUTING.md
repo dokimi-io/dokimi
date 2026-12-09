@@ -98,14 +98,32 @@ just a review.
 - **Describe only what exists.** Anything planned is marked as planned. A reader must be able to
   trust that what the documentation says works today really does.
 - **Every example parses.** Test definitions in the documentation are checked by the test suite.
+- **The changelog changes with the behaviour, too.** A change a user can see adds its line to
+  [`CHANGELOG.md`](CHANGELOG.md) under `## Unreleased`, as *Added*, *Changed* or *Fixed*, in the
+  same pull request. A change no user can see, such as a refactoring or a test, adds none.
 - **Write plainly.** Short sentences, concrete examples, no marketing.
+
+## Branches and releases
+
+- **`main` is the current release, `dev` is the next one.** Every pull request targets `dev`.
+  `main` changes only when a release is made.
+- **A release** merges `dev` into `main`, moves the `## Unreleased` entries of the changelog under
+  the new version's heading, and tags `vX.Y.Z` on `main`. The tag starts the
+  [release workflow](.github/workflows/release.yml), which publishes the images and the CLI. The
+  maintainers make releases.
+- **A fix for the current release** is made on `dev` like any other change. The maintainers then
+  cherry-pick it to `main` and release it as the next patch version.
+- **The website follows the same model.** The `main` branch of
+  [dokimi-website](https://github.com/dokimi-io/dokimi-website) is what dokimi.io shows, so it
+  describes the released dokimi; its `dev` describes `dev` here. Both are released together.
 
 ## Pull requests
 
 The [pull request template](.github/pull_request_template.md) lists what follows as a
 checklist, plus one more question: does [dokimi.io](https://github.com/dokimi-io/dokimi-website)
-need updating? Its pages describe what dokimi does today, so a change a user can see usually
-reaches them too.
+need updating? Its pages describe what dokimi does, so a change a user can see usually reaches
+them too. If it does, open a pull request in dokimi-website against the same branch as yours,
+which is `dev` for almost every change, and link the two pull requests to each other.
 
 - **One topic per pull request.** A refactoring that a feature needs goes first, on its own.
 - **The title is what the change does**, as it should read in the history: `Refuse an unknown
