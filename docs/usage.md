@@ -17,6 +17,7 @@ $ dokimi completion zsh              # print the tab-completion script for your 
 
 - [What a run does today](#what-a-run-does-today)
 - [Before the first run](#before-the-first-run)
+- [Test definitions](#test-definitions)
 - [validate](#validate)
 - [convert](#convert)
 - [submit](#submit)
@@ -239,6 +240,105 @@ Only a run that has claimed the cluster counts. A run stops counting:
 A submission that was refused, or whose Job never started, never claimed anything and
 blocks nobody. Neither do workloads or a kept Prometheus left behind by earlier runs.
 
+## Test definitions
+
+A test is defined in YAML or as a Robot Framework suite. The two are peers, and each
+can say everything the other can; the [repository README](../README.md#authoring-a-test)
+shows the same test in both.
+
+### Its version
+
+A definition says which version of the format it is written in, in its first field:
+
+```yaml
+apiVersion: dokimi.io/v1alpha2
+```
+
+In a `.robot` suite that is `Metadata    apiVersion    dokimi.io/v1alpha2` in
+`*** Settings ***`. The version is the format's own, not dokimi's: a new version of the
+format comes with a new dokimi release, but most releases bring none. `dokimi --version`
+shows both:
+
+```console
+$ dokimi --version
+dokimi 0.1.0
+test definitions: dokimi.io/v1alpha2 (also reads dokimi.io/v1alpha1)
+```
+
+`dokimi.io/v1alpha2` is the current version, and what dokimi writes. dokimi still reads
+`dokimi.io/v1alpha1`, the format of dokimi 0.1, which had `placement`, `test`,
+`monitoring`, `validation` and `results` at the top level instead of under `spec`, and no
+labels or annotations. A definition in it is translated to the current version as it is
+read, and runs exactly as if it had been written in it; the file stays as it is.
+`dokimi convert --to yaml` prints it in the current version. A `.robot` suite without
+`apiVersion` was written for 0.1, and is read as `dokimi.io/v1alpha1`. A version dokimi
+doesn't read is refused, with exit `3` and the versions it does read.
+
+While a version ends in `alpha`, it may still change in a way that breaks a definition,
+and when it does, the version changes with it.
+
+### The schema
+
+Each version has a JSON Schema, which is what dokimi checks a YAML definition against.
+It is in the package, under `dokimi/formats/schemas/`, and published at
+`https://dokimi.io/schemas/networktest/v1alpha2.json`, so an editor or a CI job can check
+a definition too. With the YAML language server, in VS Code for example, a first line
+like this one completes and checks the fields as you type:
+
+```yaml
+# yaml-language-server: $schema=https://dokimi.io/schemas/networktest/v1alpha2.json
+```
+
+A field the schema doesn't define is refused, never ignored, and every problem names
+where it is:
+
+```console
+$ dokimi validate test.yaml
+dokimi: 2 problems:
+  - spec.test is missing required field(s) 'duration'
+  - unknown field(s) in spec.test: 'duraton'. Accepted fields are: 'duration', 'protocol', 'targetBandwidth', 'type'
+```
+
+So is a key written twice, which YAML would otherwise resolve by keeping the last one:
+
+```console
+dokimi: duplicate key 'protocol' in spec.test on line 20: it is already set on line 19, and only one of the two would be used
+```
+
+### Labels and annotations
+
+`metadata.labels` and `metadata.annotations` say something about the test, such as the
+team it belongs to or the ticket it was written for:
+
+```yaml
+metadata:
+  name: worker-01-to-worker-02-udp
+  labels:
+    team: netops
+  annotations:
+    ticket: NET-1234
+```
+
+They change nothing a run does. They are kept with its results: in the suite as
+`Metadata    label:team    netops` and `Metadata    annotation:ticket    NET-1234`,
+which Robot shows in its log and report, in the `labels` and `annotations` columns of
+[the result files](#the-result-files), and in `run.json`. They are not added to the
+run's metrics.
+
+Their keys are Kubernetes' qualified names, such as `team` or `example.com/ticket`, and a
+label's value is what Kubernetes allows: empty, or at most 63 letters, digits, `-`, `_`
+and `.`. An annotation's value is free text, limited to what the suite that runs can
+carry as written: letters, digits, single spaces and `-_.:/()+,=?&@!*;'"<>[]~%`, starting
+with a letter or digit.
+
+### Several definitions in one file
+
+A YAML file may hold several definitions, one per document, separated by `---`.
+`validate` checks them all and `convert` converts them all, and a problem in one names the
+document and the line it starts on. A run runs one definition, so `submit` and `preflight`
+refuse a file with several, with exit `3`: give the one to run a file of its own. A
+`.robot` suite holds one.
+
 ## validate
 
 ```console
@@ -252,13 +352,16 @@ examples/worker-01-to-worker-02-udp.yaml is valid.
   bandwidth   1G
   monitoring  managed
   results     ./results
+  labels      team=netops
+  annotations ticket=NET-1234
   criteria    2
     - throughput atLeast 950 megabits per second
     - packetLoss atMost 0 percent
 ```
 
-Parses the definition into the canonical model and reports what it says. It contacts
-nothing, so it works without a cluster or credentials.
+Parses the definition into the canonical model and reports what it says, for every
+definition in the file. It contacts nothing, so it works without a cluster or
+credentials.
 
 Both authoring formats are accepted, chosen by file suffix: `.yaml`/`.yml` and `.robot`.
 They are peers, not a primary and a fallback — no criterion is expressible in one and not
@@ -270,7 +373,7 @@ is a suite rendered from the parsed model. So anything the parser does not under
 would silently not run, and a criterion that silently does not run is a test that passes
 without checking it. Rather than risk that, anything unrecognised is refused:
 
-- in YAML, any field the schema does not define;
+- in YAML, any field [the schema](#the-schema) does not define, and a key written twice;
 - in a `.robot` suite, anything the renderer would not itself emit — any keyword other
   than `Run Network Test` and the criterion keywords, control structures such as `IF`
   and `FOR`, `[Setup]`, `[Teardown]`, `Suite Teardown`, other imports, a
@@ -309,6 +412,15 @@ $ dokimi convert suite.robot --to yaml # the YAML document
 `--to robot`, the default, prints exactly the suite a run executes: phase 5 of every run
 calls the same function, so what you see here is byte for byte what Robot
 Framework runs in the cluster.
+
+Both print the [current version](#its-version) of the format, so `--to yaml` on a
+definition written for an older one prints it in the current one.
+
+A file with [several definitions](#several-definitions-in-one-file) converts to YAML with
+as many documents. A suite holds one, so for `--to robot` give `--output-directory`,
+which writes a file for each instead of printing them, named after the definition's file
+and numbered, `tests-1.robot`, `tests-2.robot`. It never writes over a file that is
+there.
 
 ## submit
 
@@ -663,6 +775,7 @@ the category `exporter_parse`.
 | `outcome`, `error_category`, `error_detail` | `pass`, `fail` or `error`, and for an error why: its category, or its criteria's |
 | `measurement_source`, `measurement_direction`, `history_captured` | Where the values come from (`direct`, `inbound`), and whether Prometheus came to hold them |
 | `jitter_seconds`, `packet_loss_percent`, `test_duration_seconds`, `throughput_bits_per_second`, `transferred_bytes` | Every result metric, in base units, empty where the test has none |
+| `labels`, `annotations` | The definition's [labels and annotations](#labels-and-annotations): an object in JSONL, its JSON text in CSV, `{}` where it has none |
 
 `assertions.csv` and `assertions.jsonl`, one record per criterion and pair, passing or not:
 
@@ -680,6 +793,7 @@ the category `exporter_parse`.
 | Field | What it holds |
 | --- | --- |
 | `schema`, `run_id`, `cluster`, `namespace`, `started_at`, `ended_at`, `preflight_only` | The run |
+| `labels`, `annotations` | The definition's [labels and annotations](#labels-and-annotations) |
 | `outcome`, `exit_code` | What it came to; both `null` for a run that stopped on an error, and `stopped` says which |
 | `tests` | How many tests were planned, and how many passed, failed and errored |
 | `retained` | Why the run kept its evidence, or `null` |

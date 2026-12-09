@@ -19,6 +19,10 @@ dependencies = [
     # 6.0.3 is the floor, the newest release, chosen the same way as the Python,
     # kubernetes and Robot Framework floors below.
     "pyyaml>=6.0.3",
+    # Checks a test definition against the JSON Schema dokimi publishes for it, so the
+    # published schema is the check and the two can't disagree. 4.26 is the floor, the
+    # newest release, chosen the same way as the floors above.
+    "jsonschema>=4.26",
 ]
 
 # Robot Framework is a runtime dependency of a *run*, not of the core
@@ -42,6 +46,7 @@ dev = [
     "mypy>=1.11",
     "pytest>=8.0",
     "ruff>=0.6",
+    "types-jsonschema>=4.26",
     "types-pyyaml>=6",
 ]
 

@@ -1199,6 +1199,122 @@ def test_convert_touches_no_cluster(no_cluster: None) -> None:
     assert main(["convert", str(EXAMPLE)]) == ExitCode.PASS
 
 
+# -- several definitions in one file, and the format's version ---------------------------
+
+
+def _two_definitions(tmp_path: Path) -> Path:
+    example = EXAMPLE.read_text()
+    second = example.replace("protocol: udp", "protocol: tcp").replace("-udp\n", "-tcp\n")
+    path = tmp_path / "tests.yaml"
+    path.write_text(example + "---\n" + second)
+    return path
+
+
+def test_validate_reports_every_definition_in_a_file(
+    tmp_path: Path, no_cluster: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _two_definitions(tmp_path)
+
+    assert main(["validate", str(path)]) == ExitCode.PASS
+    out = capsys.readouterr().out
+    assert out.startswith(f"{path} is valid: 2 test definitions.\n")
+    assert "test        iperf2 over udp" in out
+    assert "test        iperf2 over tcp" in out
+
+
+def test_validate_shows_the_labels_and_annotations(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["validate", str(EXAMPLE)]) == ExitCode.PASS
+    out = capsys.readouterr().out
+    assert "  labels      team=netops\n" in out
+    assert "  annotations ticket=NET-1234\n" in out
+
+
+def test_convert_prints_several_definitions_as_several_yaml_documents(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _two_definitions(tmp_path)
+
+    assert main(["convert", str(path), "--to", "yaml"]) == ExitCode.PASS
+    out = capsys.readouterr().out
+    assert out.count("apiVersion: dokimi.io/v1alpha2") == 2
+    assert out.count("\n---\n") == 1
+
+
+def test_convert_needs_a_directory_for_several_suites(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _two_definitions(tmp_path)
+
+    assert main(["convert", str(path)]) == ExitCode.CONFIG_ERROR
+    assert "give --output-directory" in capsys.readouterr().err
+
+
+@pytest.mark.requires_robot
+def test_convert_writes_a_suite_for_each_definition(
+    tmp_path: Path, no_cluster: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _two_definitions(tmp_path)
+    suites = tmp_path / "suites"
+
+    assert main(["convert", str(path), "--output-directory", str(suites)]) == ExitCode.PASS
+    assert capsys.readouterr().out.splitlines() == [
+        f"wrote {suites / 'tests-1.robot'}",
+        f"wrote {suites / 'tests-2.robot'}",
+    ]
+    assert [parse_file(suites / f"tests-{n}.robot").protocol.value for n in (1, 2)] == [
+        "udp",
+        "tcp",
+    ]
+
+
+def test_convert_writes_one_file_named_after_the_definition(tmp_path: Path) -> None:
+    assert main(["convert", str(EXAMPLE), "--output-directory", str(tmp_path)]) == ExitCode.PASS
+    assert (tmp_path / "worker-01-to-worker-02-udp.robot").exists()
+
+
+def test_convert_writes_over_no_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = _two_definitions(tmp_path)
+    (tmp_path / "tests-2.yaml").write_text("mine")
+
+    assert main(["convert", str(path), "--to", "yaml", "--output-directory", str(tmp_path)]) == (
+        ExitCode.CONFIG_ERROR
+    )
+    assert "tests-2.yaml already exist" in capsys.readouterr().err
+    assert (tmp_path / "tests-2.yaml").read_text() == "mine"
+    assert not (tmp_path / "tests-1.yaml").exists()
+
+
+@pytest.mark.parametrize("command", ["submit", "preflight"])
+def test_a_run_refuses_a_file_with_several_definitions_before_any_cluster_call(
+    command: str, tmp_path: Path, no_cluster: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _two_definitions(tmp_path)
+
+    assert main([command, str(path), "--cluster", "lab"]) == ExitCode.CONFIG_ERROR
+    assert "'tests.yaml' holds 2 test definitions, and a run runs one" in (capsys.readouterr().err)
+
+
+def test_a_misspelt_field_is_a_config_error_before_any_cluster_call(
+    tmp_path: Path, no_cluster: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "typo.yaml"
+    path.write_text(EXAMPLE.read_text().replace("    duration:", "    duraton:"))
+
+    assert main(["submit", str(path), "--cluster", "lab"]) == ExitCode.CONFIG_ERROR
+    assert "unknown field(s) in spec.test: 'duraton'" in capsys.readouterr().err
+
+
+def test_version_names_the_test_definition_format_too(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        main(["--version"])
+
+    assert capsys.readouterr().out.splitlines()[1] == (
+        "test definitions: dokimi.io/v1alpha2 (also reads dokimi.io/v1alpha1)"
+    )
+
+
 # -- the run's artifacts, back through its log ----------------------------------------
 
 
@@ -1798,6 +1914,7 @@ def test_the_run_record_says_what_the_run_came_to_and_what_it_kept(
     record = json.loads((tmp_path / "artifacts" / RUN_ID / "run.json").read_text())
     assert record["schema"] == 1
     assert (record["run_id"], record["cluster"]) == (RUN_ID, "test-cluster")
+    assert (record["labels"], record["annotations"]) == ({"team": "netops"}, {"ticket": "NET-1234"})
     assert (record["outcome"], record["exit_code"], record["stopped"]) == ("fail", code, None)
     assert record["tests"] == {"planned": 1, "pass": 0, "fail": 1, "error": 0}
     assert record["retained"] == "fail"

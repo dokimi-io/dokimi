@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import enum
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
 from dokimi.model.criterion import Criterion
 from dokimi.model.errors import ConfigError
+from dokimi.model.metadata import check_annotations, check_labels
 
 __all__ = [
     "Bandwidth",
@@ -187,8 +189,16 @@ class TestDefinition:
     monitoring_mode: MonitoringMode = MonitoringMode.AUTO
     results_directory: str = DEFAULT_RESULTS_DIRECTORY
 
+    #: What the definition says about itself, carried into the suite and the run's result
+    #: files and changing nothing a run does (:mod:`dokimi.model.metadata`). In the order
+    #: written, which equality ignores.
+    labels: Mapping[str, str] = field(default_factory=dict)
+    annotations: Mapping[str, str] = field(default_factory=dict)
+
     def __post_init__(self) -> None:
         _check_text("name", self.name, _NAME_PUNCTUATION)
+        check_labels(self.labels)
+        check_annotations(self.annotations)
         _check_node("source node", self.source_node)
         _check_node("target node", self.target_node)
         _check_text("results directory", self.results_directory, _PATH_PUNCTUATION, leading="./~")

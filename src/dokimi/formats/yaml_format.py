@@ -1,21 +1,41 @@
 """The YAML authoring format.
 
-Shape follows Kubernetes-style conventions and the canonical criterion record
-(:mod:`dokimi.model.criterion`). Milestone-01 is scoped to the fields below; a versioned
-JSON Schema arrives in Milestone-02, so validation here is explicit rather than schema-driven.
+A definition is a Kubernetes-style object in the format's current version::
 
-**Unknown fields are rejected, never ignored.** It matters for a measurement tool: a
+    apiVersion: dokimi.io/v1alpha2
+    kind: NetworkTest
+    metadata:
+      name: ...
+      labels: {...}
+      annotations: {...}
+    spec:
+      placement: ...
+      test: ...
+      monitoring: ...
+      validation: [...]
+      results: ...
+
+Reading one is three steps, each in its own module: the file's documents, with no key
+twice (:mod:`dokimi.formats.yaml_documents`); each document checked against the JSON
+Schema of the version it says and translated to the current one
+(:mod:`dokimi.formats.versions`); and the canonical model built from that, here. A file may
+hold several definitions, one per document.
+
+**Unknown fields are refused, never ignored.** It matters for a measurement tool: a
 silently ignored typo in ``targetBandwidth`` produces a test that ran at the wrong rate and
 reported success.
 """
 
 from __future__ import annotations
 
+import textwrap
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import yaml
 
+from dokimi.formats import versions
+from dokimi.formats.yaml_documents import load_documents
 from dokimi.model import (
     DEFAULT_RESULTS_DIRECTORY,
     Bandwidth,
@@ -32,112 +52,97 @@ from dokimi.model import (
     Unit,
 )
 
-__all__ = ["parse_yaml", "render_yaml"]
-
-API_VERSION = "dokimi.io/v1alpha1"
-KIND = "NetworkTest"
-
-_TOP_LEVEL = {
-    "apiVersion",
-    "kind",
-    "metadata",
-    "placement",
-    "test",
-    "monitoring",
-    "validation",
-    "results",
-}
-_METADATA = {"name"}
-_PLACEMENT = {"mode", "source", "target"}
-_TEST = {"type", "protocol", "duration", "targetBandwidth"}
-_CRITERION = {"metric", "statistic", "comparison", "threshold", "unit"}
-_MONITORING = {"mode"}
-_RESULTS = {"directory"}
+__all__ = ["parse_yaml", "parse_yaml_all", "render_yaml", "render_yaml_all"]
 
 
 def parse_yaml(source: str) -> TestDefinition:
-    """Parse a YAML test definition into the canonical model."""
-    try:
-        loaded = yaml.safe_load(source)
-    except yaml.YAMLError as exc:
-        raise ConfigError(f"the document is not valid YAML: {exc}") from exc
+    """Parse a YAML document holding exactly one test definition."""
+    definitions = parse_yaml_all(source)
+    if len(definitions) != 1:
+        raise ConfigError(
+            f"the document holds {len(definitions)} test definitions, where one is expected"
+        )
+    return definitions[0]
 
-    if not isinstance(loaded, dict):
-        raise ConfigError("the document must be a mapping at the top level")
 
-    document: dict[str, Any] = loaded
-    _reject_unknown(document, _TOP_LEVEL, "the document")
+def parse_yaml_all(source: str) -> tuple[TestDefinition, ...]:
+    """Parse every test definition in a YAML file, one per document, in order.
 
-    api_version = _require(document, "apiVersion", "the document")
-    if api_version != API_VERSION:
-        raise ConfigError(f"unsupported apiVersion {api_version!r}, expected {API_VERSION!r}")
-    kind = _require(document, "kind", "the document")
-    if kind != KIND:
-        raise ConfigError(f"unsupported kind {kind!r}, expected {KIND!r}")
+    A problem in one of several documents names which one, and the line it starts on.
+    """
+    documents = load_documents(source)
+    if not documents:
+        raise ConfigError("the document holds no test definition")
+    definitions = []
+    for number, document in enumerate(documents, start=1):
+        try:
+            definitions.append(_definition(versions.current(document.content)))
+        except ConfigError as error:
+            if len(documents) == 1:
+                raise
+            raise ConfigError(f"document {number} (line {document.line}): {error}") from error
+    return tuple(definitions)
 
-    metadata = _mapping(document, "metadata", "the document")
-    _reject_unknown(metadata, _METADATA, "metadata")
 
-    placement = _mapping(document, "placement", "the document")
-    _reject_unknown(placement, _PLACEMENT, "placement")
-    mode = _require(placement, "mode", "placement")
+def _definition(document: dict[str, Any]) -> TestDefinition:
+    """The model of a document in the current version, which its schema has checked.
+
+    The checks here are what a translated older version may still get wrong, since it is
+    checked by its own, looser schema, and what no schema can say, such as two equal
+    nodes, which the model refuses.
+    """
+    metadata = document["metadata"]
+    spec = document["spec"]
+
+    placement = _mapping(spec, "placement", "spec")
+    mode = _require(placement, "mode", "spec.placement")
     if mode != "explicit":
         raise ConfigError(
             f"placement mode {mode!r} is not available in this version, which resolves "
             "two explicitly named nodes. Other placement modes are planned"
         )
-
-    test = _mapping(document, "test", "the document")
-    _reject_unknown(test, _TEST, "test")
-
-    monitoring = document.get("monitoring") or {}
-    if not isinstance(monitoring, dict):
-        raise ConfigError("'monitoring' must be a mapping")
-    _reject_unknown(monitoring, _MONITORING, "monitoring")
-
-    results = document.get("results") or {}
-    if not isinstance(results, dict):
-        raise ConfigError("'results' must be a mapping")
-    _reject_unknown(results, _RESULTS, "results")
-
-    criteria = document.get("validation")
-    if not isinstance(criteria, list) or not criteria:
-        raise ConfigError("'validation' must be a non-empty list of criteria")
+    test = _mapping(spec, "test", "spec")
+    monitoring = spec.get("monitoring") or {}
+    results = spec.get("results") or {}
+    criteria = spec["validation"]
 
     return TestDefinition(
         name=str(_require(metadata, "name", "metadata")),
-        source_node=str(_require(placement, "source", "placement")),
-        target_node=str(_require(placement, "target", "placement")),
-        test_type=TestType.parse(str(_require(test, "type", "test"))),
-        protocol=Protocol.parse(str(_require(test, "protocol", "test"))),
-        duration=Duration.parse(str(_require(test, "duration", "test"))),
-        target_bandwidth=Bandwidth.parse(str(_require(test, "targetBandwidth", "test"))),
+        source_node=str(_require(placement, "source", "spec.placement")),
+        target_node=str(_require(placement, "target", "spec.placement")),
+        test_type=TestType.parse(str(_require(test, "type", "spec.test"))),
+        protocol=Protocol.parse(str(_require(test, "protocol", "spec.test"))),
+        duration=Duration.parse(str(_require(test, "duration", "spec.test"))),
+        target_bandwidth=Bandwidth.parse(str(_require(test, "targetBandwidth", "spec.test"))),
         criteria=tuple(_criterion(entry, index) for index, entry in enumerate(criteria)),
         monitoring_mode=(
             MonitoringMode.parse(str(monitoring["mode"]))
-            if "mode" in monitoring
+            if monitoring.get("mode") is not None
             else MonitoringMode.AUTO
         ),
         results_directory=str(results.get("directory") or DEFAULT_RESULTS_DIRECTORY),
+        labels=dict(metadata.get("labels") or {}),
+        annotations=dict(metadata.get("annotations") or {}),
     )
 
 
 def render_yaml(definition: TestDefinition) -> str:
-    """Render the canonical model back to a YAML document.
+    """Render the canonical model as a YAML document in the format's current version.
 
-    Not required by Milestone-01, which only has to render Robot. It exists because
-    conversion is a composition of an existing parse and an existing render,
-    and because it is what makes the cross-format criterion property testable in both
-    directions rather than only one.
+    It is what makes conversion a composition of an existing parse and an existing
+    render, and the round trip between the formats testable in both directions.
 
     Every value goes through the YAML emitter rather than into an f-string, so quoting is
     the emitter's job: a name like ``a: b`` comes out quoted instead of as a document that
     does not parse. Sections are emitted one at a time only to keep the blank line
     between them, which is how the documented example is laid out.
     """
-    sections: list[dict[str, Any]] = [
-        {"apiVersion": API_VERSION, "kind": KIND},
-        {"metadata": {"name": definition.name}},
+    metadata: dict[str, Any] = {"name": definition.name}
+    if definition.labels:
+        metadata["labels"] = dict(definition.labels)
+    if definition.annotations:
+        metadata["annotations"] = dict(definition.annotations)
+    spec: list[dict[str, Any]] = [
         {
             "placement": {
                 "mode": "explicit",
@@ -157,10 +162,25 @@ def render_yaml(definition: TestDefinition) -> str:
         {"validation": [_criterion_record(criterion) for criterion in definition.criteria]},
         {"results": {"directory": definition.results_directory}},
     ]
+    head: list[dict[str, Any]] = [
+        {"apiVersion": versions.CURRENT, "kind": versions.KIND},
+        {"metadata": metadata},
+    ]
     return "\n".join(
-        yaml.dump(section, Dumper=_Dumper, sort_keys=False, default_flow_style=False)
-        for section in sections
+        [
+            *(_dump(section) for section in head),
+            "spec:\n" + "\n".join(textwrap.indent(_dump(section), "  ") for section in spec),
+        ]
     )
+
+
+def render_yaml_all(definitions: tuple[TestDefinition, ...]) -> str:
+    """Render several definitions as one YAML file, a document each."""
+    return "---\n".join(render_yaml(definition) for definition in definitions)
+
+
+def _dump(section: dict[str, Any]) -> str:
+    return yaml.dump(section, Dumper=_Dumper, sort_keys=False, default_flow_style=False)
 
 
 def _criterion_record(criterion: Criterion) -> dict[str, Any]:
@@ -195,10 +215,9 @@ _Dumper.add_representer(Decimal, _represent_decimal)
 
 
 def _criterion(entry: object, index: int) -> Criterion:
-    where = f"validation[{index}]"
+    where = f"spec.validation[{index}]"
     if not isinstance(entry, dict):
         raise ConfigError(f"{where} must be a mapping")
-    _reject_unknown(entry, _CRITERION, where)
 
     statistic_value = entry.get("statistic")
     statistic = None
@@ -214,15 +233,6 @@ def _criterion(entry: object, index: int) -> Criterion:
         unit=Unit.parse(str(_require(entry, "unit", where))),
         statistic=statistic,
     )
-
-
-def _reject_unknown(mapping: dict[str, Any], allowed: set[str], where: str) -> None:
-    unknown = sorted(set(mapping) - allowed)
-    if unknown:
-        raise ConfigError(
-            f"unknown field(s) in {where}: {', '.join(repr(k) for k in unknown)}. "
-            f"Accepted fields are: {', '.join(repr(k) for k in sorted(allowed))}"
-        )
 
 
 def _require(mapping: dict[str, Any], key: str, where: str) -> Any:

@@ -18,6 +18,7 @@ $ uv run pytest -x -vv                          # stop at the first failure, ver
 | --- | --- |
 | [`test_model.py`](test_model.py) | The canonical model: durations, bandwidths, criteria, and what it refuses — including every value a renderer could not carry |
 | [`test_formats.py`](test_formats.py) | The YAML and Robot plugins, and that they are genuinely peers |
+| [`test_definition_versions.py`](test_definition_versions.py) | The definition format's versions: each schema valid and held to the model, a 0.1 (`v1alpha1`) definition read as the current one, problems named by field path, a key written twice refused, several definitions per file, labels and annotations in both formats |
 | [`test_robot_strictness.py`](test_robot_strictness.py) | The Robot parser reads every criterion Robot would call, or rejects the suite |
 | [`test_examples.py`](test_examples.py) | The shipped examples parse and agree; every test definition in the docs parses, and the README shows the examples verbatim |
 | [`test_planning.py`](test_planning.py) | Discovery, explicit node resolution, and the plan |

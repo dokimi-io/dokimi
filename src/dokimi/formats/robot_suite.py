@@ -13,6 +13,12 @@ Two different things live here, and the difference matters:
 The suite this renders is deliberately thin: parameters and pass criteria only, with
 deployment, PromQL and cleanup behind the resource file.
 
+**What a YAML definition has in ``metadata`` is suite metadata here,** which Robot shows in
+its log and report: the format's version as ``Metadata    apiVersion    dokimi.io/v1alpha2``,
+and each label and annotation as ``Metadata    label:<key>    <value>`` and
+``Metadata    annotation:<key>    <value>``. A suite without ``apiVersion`` is one written
+for dokimi 0.1, ``dokimi.io/v1alpha1``, which had neither labels nor annotations.
+
 **The parser accepts exactly what the renderer emits, and rejects everything else.** The
 suite that executes is never the one the user wrote: it is ``render_robot()`` of the
 parsed model. So any construct the parser steps over — a criterion in an
@@ -31,6 +37,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from dokimi.formats import versions
 from dokimi.model import (
     DEFAULT_RESULTS_DIRECTORY,
     Bandwidth,
@@ -94,20 +101,36 @@ _INERT = frozenset({"EmptyLine", "Comment"})
 _INERT_SECTIONS = frozenset({"CommentSection", "ImplicitCommentSection"})
 
 _SUPPORTED = (
-    "Supported are: Documentation and the standard Resource import in *** Settings ***; "
-    "the suite variables in *** Variables ***; and exactly one test case that calls "
-    f"{_RUN_NETWORK_TEST} and the criterion keywords"
+    "Supported are: Documentation, Metadata and the standard Resource import in "
+    "*** Settings ***; the suite variables in *** Variables ***; and exactly one test case "
+    f"that calls {_RUN_NETWORK_TEST} and the criterion keywords"
 )
+
+#: The suite metadata that says which version of the format a suite is written in.
+API_VERSION_METADATA = "apiVersion"
+#: Suite metadata named with these prefixes are the definition's labels and annotations.
+LABEL_PREFIX = "label:"
+ANNOTATION_PREFIX = "annotation:"
 
 
 def render_robot(definition: TestDefinition) -> str:
     """Render the canonical model as the ``.robot`` suite that is executed."""
     columns = [_criterion_columns(criterion) for criterion in definition.criteria]
     widths = [max((len(row[i]) for row in columns), default=0) for i in range(3)]
+    metadata = [
+        (API_VERSION_METADATA, versions.CURRENT),
+        *((f"{LABEL_PREFIX}{key}", value) for key, value in definition.labels.items()),
+        *((f"{ANNOTATION_PREFIX}{key}", value) for key, value in definition.annotations.items()),
+    ]
+    name_width = max(len(name) for name, _ in metadata)
 
     lines = [
         "*** Settings ***",
         f"Documentation       {definition.name}",
+        *(
+            f"Metadata            {name.ljust(name_width)}    {value}".rstrip()
+            for name, value in metadata
+        ),
         f"Resource            {RESOURCE_IMPORT}",
         "",
         "*** Variables ***",
@@ -160,6 +183,7 @@ def parse_robot(source: str) -> TestDefinition:
         )
 
     variables = suite.variables
+    labels, annotations = _labels_and_annotations(suite)
     return TestDefinition(
         name=suite.documentation or suite.test_name,
         source_node=variables["SOURCE_NODE"],
@@ -175,7 +199,45 @@ def parse_robot(source: str) -> TestDefinition:
             else MonitoringMode.AUTO
         ),
         results_directory=variables.get("RESULTS_DIRECTORY") or DEFAULT_RESULTS_DIRECTORY,
+        labels=labels,
+        annotations=annotations,
     )
+
+
+def _labels_and_annotations(suite: _Suite) -> tuple[dict[str, str], dict[str, str]]:
+    """The suite's labels and annotations, from its metadata, once its version allows them.
+
+    Without ``apiVersion`` a suite is one written for 0.1, which had neither, so a label
+    in it names the version that introduced them rather than being read silently.
+    """
+    metadata = dict(suite.metadata)
+    api_version = versions.V1ALPHA1
+    if API_VERSION_METADATA in metadata:
+        value, line = metadata.pop(API_VERSION_METADATA)
+        try:
+            api_version = versions.check_supported(value)
+        except ConfigError as error:
+            raise ConfigError(f"line {line}: {error}") from None
+    labels: dict[str, str] = {}
+    annotations: dict[str, str] = {}
+    for name, (value, line) in metadata.items():
+        if name.startswith(LABEL_PREFIX):
+            labels[name.removeprefix(LABEL_PREFIX)] = value
+        elif name.startswith(ANNOTATION_PREFIX):
+            annotations[name.removeprefix(ANNOTATION_PREFIX)] = value
+        else:
+            raise ConfigError(
+                f"line {line}: unknown metadata {name!r}. Accepted metadata are "
+                f"{API_VERSION_METADATA!r}, {LABEL_PREFIX}<key> and {ANNOTATION_PREFIX}<key>"
+            )
+        if api_version == versions.V1ALPHA1:
+            raise ConfigError(
+                f"line {line}: Metadata {name} needs a suite written for {versions.CURRENT}, "
+                f"which says so with `Metadata    {API_VERSION_METADATA}    "
+                f"{versions.CURRENT}`. A suite without it is read as {versions.V1ALPHA1}, "
+                "which has no labels or annotations"
+            )
+    return labels, annotations
 
 
 @dataclass
@@ -183,6 +245,8 @@ class _Suite:
     """What a suite said, collected before the model is built from it."""
 
     documentation: str = ""
+    #: Suite metadata by name: its value, and the line it is on.
+    metadata: dict[str, tuple[str, int]] = field(default_factory=dict)
     variables: dict[str, str] = field(default_factory=dict)
     test_name: str | None = None
     network_test_calls: int = 0
@@ -222,6 +286,14 @@ def _read(model: Any) -> _Suite:
                 kind = type(statement).__name__
                 if kind == "Documentation":
                     suite.documentation = _documentation(statement)
+                elif kind == "Metadata":
+                    name = str(statement.name).strip()
+                    if name in suite.metadata:
+                        raise ConfigError(
+                            f"line {statement.lineno}: Metadata {name} is set twice, first on "
+                            f"line {suite.metadata[name][1]}"
+                        )
+                    suite.metadata[name] = (str(statement.value or ""), statement.lineno)
                 elif kind == "ResourceImport" and statement.name == RESOURCE_IMPORT:
                     continue
                 else:

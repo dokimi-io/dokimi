@@ -93,6 +93,7 @@ Install the CLI from PyPI, as a tool of its own:
 $ uv tool install --python 3.14 'dokimi-io[robot]'
 $ dokimi --version
 dokimi 0.1.0
+test definitions: dokimi.io/v1alpha2 (also reads dokimi.io/v1alpha1)
 ```
 
 On PyPI it is called **`dokimi-io`**, because `dokimi` there is an unrelated project; the command
@@ -243,6 +244,7 @@ or `DOKIMI_IPERF2_IMAGE` ([Usage](usage.md#choosing-the-images-a-run-deploys)).
 ```console
 $ dokimi --version
 dokimi 0.1.0
+test definitions: dokimi.io/v1alpha2 (also reads dokimi.io/v1alpha1)
 
 $ dokimi validate examples/worker-01-to-worker-02-udp.yaml
 examples/worker-01-to-worker-02-udp.yaml is valid.

@@ -2,7 +2,9 @@
 
 The four criteria it names are each covered by a test below, named after the
 property rather than the function, because the property is the thing that must not
-regress.
+regress. The definition they start from is in the format's current version, with labels
+and annotations, so every round trip carries those too. The versions themselves, their
+schemas and reading an older one are in ``test_definition_versions.py``.
 """
 
 from __future__ import annotations
@@ -24,32 +26,40 @@ from dokimi.formats import (
 from dokimi.model import ConfigError, Metric, TestDefinition
 
 YAML_SOURCE = """\
-apiVersion: dokimi.io/v1alpha1
+apiVersion: dokimi.io/v1alpha2
 kind: NetworkTest
 
 metadata:
   name: worker-01-to-worker-02-udp
+  labels:
+    team: netops
+    example.com/environment: lab
+    empty: ""
+  annotations:
+    ticket: NET-1234
+    runbook: https://wiki.example.com/net?page=iperf2&view=full (draft)
 
-placement:
-  mode: explicit
-  source: worker-01
-  target: worker-02
+spec:
+  placement:
+    mode: explicit
+    source: worker-01
+    target: worker-02
 
-test:
-  type: iperf2
-  protocol: udp
-  duration: 30s
-  targetBandwidth: 1G
+  test:
+    type: iperf2
+    protocol: udp
+    duration: 30s
+    targetBandwidth: 1G
 
-validation:
-  - metric: throughput
-    comparison: atLeast
-    threshold: 950
-    unit: megabits per second
-  - metric: packetLoss
-    comparison: atMost
-    threshold: 0
-    unit: percent
+  validation:
+    - metric: throughput
+      comparison: atLeast
+      threshold: 950
+      unit: megabits per second
+    - metric: packetLoss
+      comparison: atMost
+      threshold: 0
+      unit: percent
 """
 
 
@@ -196,12 +206,13 @@ def test_malformed_input_is_a_config_error(mutation: str, expected: str) -> None
 
 def test_an_unknown_apiversion_is_rejected() -> None:
     with pytest.raises(ConfigError, match="unsupported apiVersion"):
-        parse_yaml(YAML_SOURCE.replace("v1alpha1", "v1"))
+        parse_yaml(YAML_SOURCE.replace("v1alpha2", "v1"))
 
 
 def test_a_selector_placement_mode_is_out_of_milestone_01_scope() -> None:
-    # This version resolves two explicitly named nodes; selector-based modes are planned.
-    with pytest.raises(ConfigError, match="not available in this version"):
+    # This version resolves two explicitly named nodes; selector-based modes are planned,
+    # and the schema lists the one there is.
+    with pytest.raises(ConfigError, match="unknown value 'allToAll'.*'explicit'"):
         parse_yaml(YAML_SOURCE.replace("mode: explicit", "mode: allToAll"))
 
 
@@ -295,6 +306,32 @@ def test_the_rendered_yaml_keeps_the_documented_layout() -> None:
     # Emitting through yaml.dump must not have changed what a person reads.
     rendered = render_yaml(_definition())
 
-    assert "\nmetadata:\n  name: worker-01-to-worker-02-udp\n" in rendered
-    assert "  - metric: throughput\n    comparison: atLeast\n    threshold: 950\n" in rendered
-    assert "\n\nvalidation:\n" in rendered
+    assert rendered.startswith("apiVersion: dokimi.io/v1alpha2\nkind: NetworkTest\n\n")
+    assert "\nmetadata:\n  name: worker-01-to-worker-02-udp\n  labels:\n    team: netops\n" in (
+        rendered
+    )
+    assert "\n\nspec:\n  placement:\n    mode: explicit\n" in rendered
+    assert "    - metric: throughput\n      comparison: atLeast\n      threshold: 950\n" in rendered
+    assert "\n\n  validation:\n" in rendered
+
+
+def test_a_definition_without_labels_renders_none() -> None:
+    from dataclasses import replace
+
+    rendered = render_yaml(replace(_definition(), labels={}, annotations={}))
+
+    assert "labels" not in rendered
+    assert "annotations" not in rendered
+
+
+def test_the_rendered_suite_carries_the_version_labels_and_annotations_as_metadata() -> None:
+    lines = [" ".join(line.split()) for line in render_robot(_definition()).splitlines()]
+
+    assert "Metadata apiVersion dokimi.io/v1alpha2" in lines
+    assert "Metadata label:team netops" in lines
+    assert "Metadata label:example.com/environment lab" in lines
+    assert "Metadata label:empty" in lines
+    assert "Metadata annotation:ticket NET-1234" in lines
+    assert lines.index("Metadata apiVersion dokimi.io/v1alpha2") < lines.index(
+        "Resource resources/Dokimi.resource"
+    )
