@@ -125,6 +125,14 @@ reaches them too.
   issue, so that nothing is lost.
 - **A pull request merges when CI is green and a maintainer has approved it.** It is squash-merged,
   so its title becomes the commit.
+- **A conflict only in `CHANGELOG.md` may be resolved by the maintainer who approves.** Every pull
+  request adds to "Unreleased", so each merge leaves the others with a conflict there. It changes
+  nothing a user runs, so the approver resolves it on the author's branch with a merge from the
+  base branch, never a rebase or a force-push, and says so in a comment. Any other conflict stays
+  with the author.
+- **An issue closes when the pull request that does its work merges,** whichever branch it merges
+  into. GitHub closes it automatically only for a merge into `main`; for any other branch, the
+  maintainer who merges closes it by hand, with a comment naming the pull request.
 
 ## AI assistance
 
