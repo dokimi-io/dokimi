@@ -36,7 +36,8 @@ from dokimi.cleanup import (
 )
 from dokimi.cli.exit_codes import ExitCode
 from dokimi.cluster_name import cluster_from_job_environment, resolve_cluster
-from dokimi.diagnostics import SNAPSHOT_TIMEOUT_SECONDS, capture, write_report
+from dokimi.diagnostics import SNAPSHOT_TIMEOUT_SECONDS, Diagnostics, capture, write_report
+from dokimi.diagnostics.footprint import Footprint, FoundInCluster, RecordingResources, owned_by
 from dokimi.error_categories import ErrorCategory
 from dokimi.execution import (
     ARTIFACTS_ROOT,
@@ -63,7 +64,7 @@ from dokimi.k8s.ownership import (
     run_selector,
 )
 from dokimi.k8s.port_forward import Channel, ForwardingNotAllowed, PortRelay
-from dokimi.k8s.resources import CONFIG_MAP, POD, NotFoundError, ResourceClient
+from dokimi.k8s.resources import CONFIG_MAP, DAEMON_SET, POD, NotFoundError, ResourceClient
 from dokimi.k8s.submission import RunNotFound, Submission, follow, plan_submission, submit
 from dokimi.measurement import Measurement, ScrapeReport, confirm_scrape, read_measurement
 from dokimi.metrics.kept import KeptPrometheus, find_kept_prometheus
@@ -74,6 +75,8 @@ from dokimi.metrics.managed import (
     ManagedPrometheus,
     MonitoringSelection,
     NodeExporter,
+    SupportingExporter,
+    detect_existing_prometheus,
     detect_supporting_exporters,
     node_exporter_status,
     open_command,
@@ -641,7 +644,9 @@ def execute(
     # Phase 4 begins with the claim. The Job's deadline, its start time plus
     # activeDeadlineSeconds, is when the claim expires: by then the cluster has killed
     # this Job, so an expired claim is safe to ignore.
-    resources = cluster.resources()
+    # Everything the run creates from here on is written down for its footprint.
+    footprint = Footprint()
+    resources = RecordingResources(cluster.resources(), resolved_run_id, footprint)
     expires_at = claim_expiry(
         resources, resolved_run_id, namespace=resolved_namespace, deadline_seconds=deadline_seconds
     )
@@ -660,6 +665,7 @@ def execute(
         cluster_name=run_cluster,
         retention=retention,
         preflight_only=preflight_only,
+        footprint=footprint,
     )
     #: What the run came to; ``None`` while it hasn't, which is how an exception ends it.
     outcome: Outcome | None = None
@@ -732,6 +738,10 @@ class _Run:
     preflight_only: bool = False
     #: Prometheus's scrape targets by scrape pool, taken in phase 9b while they exist.
     scrape_targets: dict[str, dict[str, int]] | None = None
+    #: What the run found, added and left, for diagnostics.json.
+    footprint: Footprint = field(default_factory=Footprint)
+    #: Phase 10's snapshot, which phase 11 completes with what the run left.
+    diagnostics: Diagnostics | None = None
 
 
 def _preflight(
@@ -753,9 +763,12 @@ def _preflight(
     resources = run.resources
     ownership = RunOwnership(resources, run.run_id)
     supporting = detect_supporting_exporters(resources)
+    _survey(console, run, supporting)
     run.node_exporter = provide_node_exporter(
         ownership, run.namespace, supporting, image=run_images["node-exporter"].reference
     )
+    if run.node_exporter is not None and not run.node_exporter.by_this_run:
+        run.footprint.mark_used(DAEMON_SET.kind, run.node_exporter.name)
     if run.node_exporter is not None and not run.node_exporter.by_this_run:
         # A crashed run's: every later run's Prometheus scrapes every node through it
         # until it is removed.
@@ -1094,6 +1107,30 @@ def _record_deployed(console: Console, run: _Run, pair: PlannedPair) -> None:
         run.started.add(pair.test_id)
 
 
+def _survey(console: Console, run: _Run, supporting: Sequence[SupportingExporter]) -> None:
+    """What the cluster held before the run deployed anything, for its footprint.
+
+    Never stops the run: a footprint without it says it wasn't looked at.
+    """
+    try:
+        existing = detect_existing_prometheus(run.resources)
+        earlier = [
+            entry
+            for entry in owned_by(run.resources, run.namespace)
+            if entry.run_id != str(run.run_id)
+        ]
+    except Exception as error:  # a record of the run, never the run's failure
+        console.warn(f"could not record what the cluster already held: {error}")
+        return
+    # The run's Prometheus scrapes every supporting exporter; an existing Prometheus isn't
+    # used yet, since auto falls back to managed.
+    run.footprint.in_cluster = [
+        *(FoundInCluster(item.kind, item.namespace, item.service, True) for item in supporting),
+        *(FoundInCluster(item.kind, item.namespace, item.service, False) for item in existing),
+    ]
+    run.footprint.earlier_runs = earlier
+
+
 def _diagnose(console: Console, cluster: ClusterClient, cluster_name: str, run: _Run) -> bool:
     """Phase 10: the post-run snapshot, written next to Robot's reports. True if all was well.
 
@@ -1113,8 +1150,10 @@ def _diagnose(console: Console, cluster: ClusterClient, cluster_name: str, run: 
             list_nodes=cluster.list_nodes,
             prometheus_ready=ready,
             cluster=cluster_name,
+            footprint=run.footprint,
             timeout=DIAGNOSTICS_TIMEOUT_SECONDS,
         )
+        run.diagnostics = diagnostics
         for line in diagnostics.summary():
             console.say(line)
         report = write_report(diagnostics, run.artifacts.directory)
@@ -1154,6 +1193,7 @@ def _end_run(
     _say_removed(console, "phase 11 (cleanup)", removal)
     if run.node_exporter is not None:
         _remove_node_exporter(console, run.resources, run.node_exporter)
+    _record_left(console, run)
     remove = f"dokimi cleanup {run.run_id} --namespace {run.namespace}"
     if not removal.complete:
         # Removing the pods alone frees nothing: only a finished or expired claim does.
@@ -1237,6 +1277,38 @@ def _record_run(
         write_run_record(run.artifacts.directory, record)
     except Exception as error:  # the record is worth having, never at the run's cost
         console.warn(f"could not write the run's record ({RUN_RECORD}): {error}")
+
+
+def _record_left(console: Console, run: _Run) -> None:
+    """What the run left, after its cleanup: ``diagnostics.json``, written a second time.
+
+    Before the artifacts are returned, so the submitter gets this version. Never raises:
+    what can't be listed is recorded as unknown, with why.
+    """
+    diagnostics = run.diagnostics
+    if diagnostics is None or diagnostics.footprint is None:
+        return
+    footprint = diagnostics.footprint
+    # The snapshot holds a copy from phase 10: what the cleanup deleted is in the run's own.
+    footprint.deleted |= run.footprint.deleted
+    try:
+        footprint.record_left(owned_by(run.resources, run.namespace, run.run_id))
+    except Exception as error:  # a record of the run, never the run's failure
+        footprint.left_unknown = f"{type(error).__name__}: {error}"
+    left = footprint.left
+    if left is None:
+        console.warn(
+            f"phase 11 (cleanup): could not list what the run left: {footprint.left_unknown}"
+        )
+    else:
+        console.say(
+            "phase 11 (cleanup): left "
+            + (", ".join(f"{entry.kind}/{entry.name}" for entry in left) or "nothing")
+        )
+    try:
+        write_report(diagnostics, run.artifacts.directory)
+    except OSError as error:
+        console.warn(f"could not record what the run left in its diagnostics: {error}")
 
 
 def _say_removed(console: Console, phase: str, removal: PodRemoval) -> None:
