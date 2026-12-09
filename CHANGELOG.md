@@ -22,6 +22,13 @@ still change an interface, and its entry here says so.
 - `submit` and `preflight` now read the run's service account first, which takes `get` on
   ServiceAccounts in the run's namespace. Without it, they warn and submit as before.
 
+**Added**
+
+- **`diagnostics.json` says what a run found, added and left** in its new `footprint`: what
+  the cluster already ran and what earlier runs left behind, each marked as used or not,
+  everything the run created, and, written once cleanup is done, what it left. So a run that
+  kept its evidence lists exactly what it kept.
+
 ## 0.1.0 — 2026-11-25
 
 The first release: one network performance test, from the definition you write to a verdict CI
