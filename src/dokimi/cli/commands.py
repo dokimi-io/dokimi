@@ -54,6 +54,7 @@ from dokimi.formats import SUFFIXES, parse, parse_file, render_robot, render_yam
 from dokimi.k8s.cluster import ClusterClient, ClusterError, connect
 from dokimi.k8s.exclusivity import claim_expiry, claim_run, mark_finished
 from dokimi.k8s.identity import validate_run_id
+from dokimi.k8s.installation import Installation, InstallationState, ensure_installed
 from dokimi.k8s.manifests import job_deadline_seconds, resource_name
 from dokimi.k8s.namespaces import namespace_for
 from dokimi.k8s.ownership import (
@@ -121,6 +122,7 @@ from dokimi.run_images import (
     resolve_component,
     resolve_run_images,
 )
+from dokimi.service_account import resolve_service_account
 from dokimi.testtypes.interface import WorkloadImage
 from dokimi.testtypes.probe import Probes
 from dokimi.validation import (
@@ -234,6 +236,10 @@ def submit_run(
     the ones the run deploys. A source build given no override for one of them
     stops with a config_error, rather than a Job that fails once it is running. So does a
     run without a cluster name, which has no default.
+
+    The service account is resolved here too, and before the run is submitted, the cluster
+    is checked for it: if it is the default one and missing, dokimi is installed first
+    (:mod:`dokimi.k8s.installation`). A dry run checks nothing and installs nothing.
     """
     definition = parse_file(path)
     # Refused before anything is created, a dry run included: a run that could only
@@ -244,6 +250,7 @@ def submit_run(
         monitoring=monitoring.deploys,
     )
     resolved_cluster = resolve_cluster(cluster_name)
+    resolved_account = resolve_service_account(service_account)
     submission = plan_submission(
         definition,
         source=path.read_text(encoding="utf-8"),
@@ -253,7 +260,7 @@ def submit_run(
         cluster=resolved_cluster,
         run_id=run_id,
         namespace=namespace,
-        service_account=service_account,
+        service_account=resolved_account,
         preflight_only=preflight_only,
         retention=retention,
     )
@@ -270,6 +277,12 @@ def submit_run(
         return ExitCode.PASS
 
     cluster = (connect_to or connect)(kubeconfig=kubeconfig, context=context)
+    installation = ensure_installed(
+        cluster.resources(),
+        namespace=submission.namespace,
+        service_account=submission.service_account,
+    )
+    _report_installation(console, installation, submission)
     submit(cluster, submission)
     console.warn(f"submitted run {submission.run_id} to namespace {submission.namespace}")
 
@@ -285,6 +298,26 @@ def submit_run(
         Path(definition.results_directory),
         expect_artifacts=not preflight_only,
     )
+
+
+def _report_installation(
+    console: Console, installation: Installation, submission: Submission
+) -> None:
+    """Say what the check before submitting did, if it did anything worth saying."""
+    account = submission.service_account.name
+    if installation.state is InstallationState.UNCHECKED:
+        console.warn(
+            f"could not check that service account {account} exists in "
+            f"{submission.namespace}: the credentials in use may not read service accounts. "
+            "Submitting anyway; if it is missing, the run's Job will not start."
+        )
+    elif installation.state is InstallationState.INSTALLED:
+        console.warn(
+            f"service account {account} was missing, so dokimi installed itself in this "
+            f"cluster (deploy/rbac.yaml): created {', '.join(installation.created)}"
+        )
+        if installation.kept:
+            console.warn(f"already there, and left as they are: {', '.join(installation.kept)}")
 
 
 def preflight(
@@ -1551,14 +1584,16 @@ def _render(
             "given --kubeconfig or --context, and then only to read."
         )
     console.warn("")
-    console.warn(f"Run id     {submission.run_id}")
-    console.warn(f"Namespace  {submission.namespace}")
-    console.warn(f"Cluster    {submission.cluster}")
+    account = submission.service_account
+    console.warn(f"Run id           {submission.run_id}")
+    console.warn(f"Namespace        {submission.namespace}")
+    console.warn(f"Cluster          {submission.cluster}")
+    console.warn(f"Service account  {account.name} ({account.source})")
     console.warn("Images")
     width = max((len(name) for name in submission.images), default=0) + 2
     for name, run_image in sorted(submission.images.items()):
         console.warn(f"  {name:<{width}}{run_image.reference} ({run_image.source})")
-    console.warn(f"Deadline   {job_deadline_seconds(definition)}s")
+    console.warn(f"Deadline         {job_deadline_seconds(definition)}s")
     console.warn("")
 
     console.say("---")

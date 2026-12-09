@@ -5,6 +5,23 @@ still change an interface, and its entry here says so.
 
 ## Unreleased
 
+**Changed**
+
+- **A run's Job runs as the service account `dokimi` by default.** `--service-account` is no
+  longer needed in the documented setup. `DOKIMI_SERVICE_ACCOUNT` chooses another account for
+  an installation, and `--service-account` still chooses one for a single run; `submit
+  --dry-run` shows which one is used, and where that came from. This changes a default: a run
+  that passed no flag used to run as its namespace's `default` account.
+- **The first `submit` or `preflight` installs `deploy/rbac.yaml`** when the `dokimi` account
+  is missing from `dokimi-iperf2`, with your own credentials. It creates only what is missing
+  and changes nothing that is there. If your credentials may not create RBAC objects, it stops
+  before creating anything of the run, exits `4` (`cluster not ready (installation)`) and
+  names the file an administrator applies.
+- **A missing service account of your own is refused before anything is created,** with exit
+  `4`, rather than a Job whose pod never starts. dokimi only installs `dokimi`.
+- `submit` and `preflight` now read the run's service account first, which takes `get` on
+  ServiceAccounts in the run's namespace. Without it, they warn and submit as before.
+
 **Added**
 
 - **`diagnostics.json` says what a run found, added and left** in its new `footprint`: what

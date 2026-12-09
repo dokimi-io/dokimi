@@ -23,6 +23,7 @@ from dokimi.k8s.identity import (
 )
 from dokimi.metrics.managed import PROMETHEUS_SERVICE_ACCOUNT, managed_manifests
 from dokimi.model import TestType
+from dokimi.service_account import DEFAULT_SERVICE_ACCOUNT
 
 RBAC = pathlib.Path(__file__).resolve().parent.parent / "deploy" / "rbac.yaml"
 RUN_NAMESPACE = default_namespace(TestType.IPERF2)
@@ -196,4 +197,14 @@ def test_the_error_message_names_the_service_account_this_file_creates(
     name = _only(objects, "ServiceAccount")["metadata"]["name"]
 
     assert "deploy/rbac.yaml" in source
-    assert f"--service-account {name}" in source
+    assert f"The service account {name}, which" in source
+
+
+def test_it_creates_the_service_account_runs_use_by_default(
+    objects: dict[Key, dict[str, Any]],
+) -> None:
+    # Without a flag or a variable, the Job runs as this account, and dokimi installs this
+    # file when it is missing.
+    account = _only(objects, "ServiceAccount", DEFAULT_SERVICE_ACCOUNT)
+
+    assert account["metadata"]["namespace"] == RUN_NAMESPACE

@@ -244,7 +244,8 @@ def test_submitting_does_not_change_the_submission(definition: TestDefinition) -
 def test_a_failed_submission_removes_its_owner(definition: TestDefinition) -> None:
     # The owner was created, the Job was refused. The owner is unclaimed, so it would not
     # block later runs, but it is debris, removed by name and uid.
-    cluster = FakeCluster(fail_on_kind="Job")
+    # Not installed, so that everything left in the store would be debris.
+    cluster = FakeCluster(fail_on_kind="Job", installed=False)
 
     with pytest.raises(ClusterError, match="422"):
         submit(cluster, _plan(definition))

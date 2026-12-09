@@ -42,6 +42,11 @@ from dokimi.k8s.ownership import delete_run_owned
 from dokimi.k8s.resources import CONFIG_MAP, JOB
 from dokimi.model import TestDefinition
 from dokimi.run_identity import RunId
+from dokimi.service_account import (
+    DEFAULT_SERVICE_ACCOUNT,
+    ServiceAccount,
+    ServiceAccountSource,
+)
 from dokimi.testtypes.interface import WorkloadImage
 
 if TYPE_CHECKING:
@@ -94,6 +99,8 @@ class Submission:
     images: Mapping[str, WorkloadImage]
     #: What the operator called the cluster, for every result's ``cluster`` label.
     cluster: str
+    #: The account the Job runs as, and which level chose it.
+    service_account: ServiceAccount
     manifests: tuple[dict[str, Any], ...]
 
     @property
@@ -111,7 +118,7 @@ def plan_submission(
     cluster: str,
     run_id: str | None = None,
     namespace: str | None = None,
-    service_account: str | None = None,
+    service_account: ServiceAccount | None = None,
     preflight_only: bool = False,
     retention: Retention | None = None,
 ) -> Submission:
@@ -119,7 +126,13 @@ def plan_submission(
 
     This is the whole of ``--dry-run``: what it prints is what ``submit`` would create,
     produced by the same call, so the two cannot drift.
+
+    *service_account* is resolved by the caller, since resolving it reads the environment
+    and this doesn't; without one, the Job runs as the default account.
     """
+    account = service_account or ServiceAccount(
+        DEFAULT_SERVICE_ACCOUNT, ServiceAccountSource.DEFAULT
+    )
     # Validated here rather than only in `attach`: the id becomes a label value, part of
     # every object name and a term in the selectors that find the run again, so a bad one
     # breaks all three — and a dry run would print manifests that cannot be applied.
@@ -136,7 +149,7 @@ def plan_submission(
         namespace=resolved_namespace,
         images=images,
         cluster=cluster,
-        service_account=service_account,
+        service_account=account.name,
         preflight_only=preflight_only,
         retention=retention,
     )
@@ -146,6 +159,7 @@ def plan_submission(
         image=image,
         images=dict(images),
         cluster=cluster,
+        service_account=account,
         manifests=tuple(manifests),
     )
 
@@ -158,7 +172,8 @@ def submit(cluster: ClusterClient, submission: Submission) -> None:
     happens there is nothing for the garbage collector to cascade from, which is why the
     owner is created first and alone.
 
-    The namespace must already exist: a run never creates one.
+    The namespace must already exist. The run itself never creates one: before submitting,
+    the CLI installs the default one if it is missing (:mod:`dokimi.k8s.installation`).
     """
     owner, *rest = submission.manifests
     created_owner = cluster.create(owner)
