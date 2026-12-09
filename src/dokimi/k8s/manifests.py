@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 from dokimi.cluster_name import CLUSTER_ENV_VAR
 from dokimi.k8s.deadlines import job_budget_for
 from dokimi.k8s.identity import ownership_labels
-from dokimi.k8s.ownership import OWNER_COMPONENT, owner_manifest
+from dokimi.k8s.ownership import OWNER_COMPONENT, owner_manifest, owner_name
 from dokimi.model import TestDefinition
 from dokimi.run_identity import RunId
 from dokimi.run_images import job_environment
@@ -235,8 +235,15 @@ def _job_manifest(
                 ],
                 # The images the run deploys and the cluster's name, resolved on the
                 # submitter's side, whose environment the Job never sees.
+                # The run id is read from the owner, which already holds it, rather than
+                # spelled a second time here.
                 "env": [
-                    {"name": "DOKIMI_RUN_ID", "value": run_id},
+                    {
+                        "name": "DOKIMI_RUN_ID",
+                        "valueFrom": {
+                            "configMapKeyRef": {"name": owner_name(run_id), "key": "run_id"}
+                        },
+                    },
                     {"name": CLUSTER_ENV_VAR, "value": cluster},
                     *job_environment(images),
                 ],

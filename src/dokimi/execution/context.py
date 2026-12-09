@@ -23,7 +23,8 @@ from dokimi.testtypes.interface import WorkloadImage
 
 __all__ = ["RUN_ID_VARIABLE", "RunContext"]
 
-#: Already in the Job's environment: the submitted manifest sets it.
+#: Set for each Robot process by :meth:`RunContext.environment`. The Job also has it, read
+#: from the run's owner ConfigMap.
 RUN_ID_VARIABLE = "DOKIMI_RUN_ID"
 _NAMESPACE_VARIABLE = "DOKIMI_NAMESPACE"
 _TEST_ID_VARIABLE = "DOKIMI_TEST_ID"

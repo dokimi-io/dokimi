@@ -26,6 +26,10 @@ still change an interface, and its entry here says so.
 - **A YAML file may hold several definitions,** one per document. `validate` checks them all,
   and `convert` converts them all, to a file each with the new `--output-directory`. `submit`
   and `preflight` run one definition and refuse a file with several.
+- **`diagnostics.json` says what a run found, added and left** in its new `footprint`: what
+  the cluster already ran and what earlier runs left behind, each marked as used or not,
+  everything the run created, and, written once cleanup is done, what it left. So a run that
+  kept its evidence lists exactly what it kept.
 - dokimi depends on `jsonschema`.
 
 ## 0.1.0 — 2026-11-25

@@ -319,6 +319,28 @@ def happy_path(a: Acceptance) -> None:
             outcomes == ["pass", "pass"],
             f"assertions.jsonl holds both criteria, passed ({outcomes})",
         )
+    if (reports / "diagnostics.json").is_file():
+        footprint = (
+            json.loads((reports / "diagnostics.json").read_text(encoding="utf-8")).get("footprint")
+            or {}
+        )
+        added = {(e["kind"], e["component"]) for e in footprint.get("added") or []}
+        a.check(
+            {("Pod", "client"), ("Pod", "server"), ("Deployment", "prometheus")} <= added,
+            f"diagnostics.json lists what the run added ({sorted(added)})",
+        )
+        left = footprint.get("left")
+        test_pods = [
+            e["name"]
+            for e in left or []
+            if e["kind"] == "Pod" and e["component"] in ("client", "server")
+        ]
+        node_exporter = [e["name"] for e in left or [] if e["component"] == "node-exporter"]
+        a.check(
+            left is not None and not test_pods and not node_exporter,
+            f"and that a passing run left no test pods and no node-exporter "
+            f"({test_pods}, {node_exporter})",
+        )
     if (reports / "run.json").is_file():
         record = json.loads((reports / "run.json").read_text(encoding="utf-8"))
         a.check(
