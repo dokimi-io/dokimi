@@ -331,6 +331,50 @@ and `.`. An annotation's value is free text, limited to what the suite that runs
 carry as written: letters, digits, single spaces and `-_.:/()+,=?&@!*;'"<>[]~%`, starting
 with a letter or digit.
 
+### Test-type parameters
+
+Settings that belong to one test type go under `spec.test.parameters`. Each test type
+says which it accepts; `iperf2` has one:
+
+| Parameter | What it sets | Default |
+| --- | --- | --- |
+| `warmup` | The discarded warm-up pass before the measurement, a duration such as `5s`. `0s` disables it. | `10s` |
+
+```yaml
+spec:
+  test:
+    type: iperf2
+    protocol: udp
+    duration: 30s
+    targetBandwidth: 1G
+    parameters:
+      warmup: 5s
+```
+
+In a `.robot` suite they are a dictionary variable in `*** Variables ***`,
+
+```robotframework
+&{TEST_PARAMETERS}     warmup=5s
+```
+
+and `Run Network Test` is passed it as its last argument, `...    &{TEST_PARAMETERS}`,
+after `duration=${TEST_DURATION}`. Both are there exactly when a parameter is set; one
+without the other is refused.
+
+A parameter the test type doesn't accept, or a value it refuses, is an error that names
+the test type, with exit `3`, before dokimi contacts a cluster:
+
+```console
+dokimi: spec.test.parameters: iperf2 does not accept the parameter(s) warmpu. Accepted parameters are: warmup
+dokimi: spec.test.parameters: iperf2 parameter 'warmup' is 'soon': malformed duration 'soon'. Expected a number followed by 'ms', 's', 'm' or 'h', for example '30s'. Use '0s' to disable the warm-up pass
+```
+
+`protocol`, `duration` and `targetBandwidth` are fields of `spec.test` of their own, and
+are refused under `parameters`. A parameter not set takes the test type's default. What a
+test ran with, defaults included, is in the `parameters` column of
+[the result files](#the-result-files): `{"warmup":"0s"}` for a test whose warm-up was
+disabled.
+
 ### Several definitions in one file
 
 A YAML file may hold several definitions, one per document, separated by `---`.
@@ -776,6 +820,7 @@ the category `exporter_parse`.
 | `measurement_source`, `measurement_direction`, `history_captured` | Where the values come from (`direct`, `inbound`), and whether Prometheus came to hold them |
 | `jitter_seconds`, `packet_loss_percent`, `test_duration_seconds`, `throughput_bits_per_second`, `transferred_bytes` | Every result metric, in base units, empty where the test has none |
 | `labels`, `annotations` | The definition's [labels and annotations](#labels-and-annotations): an object in JSONL, its JSON text in CSV, `{}` where it has none |
+| `parameters` | The [test type's parameters](#test-type-parameters) the test ran with, defaults included, as an object like the two above |
 
 `assertions.csv` and `assertions.jsonl`, one record per criterion and pair, passing or not:
 

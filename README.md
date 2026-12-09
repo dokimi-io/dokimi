@@ -578,10 +578,10 @@ Every test type is a plugin behind a stable interface, declaring:
 listening on a trigger port. `start()` connects to that port and sends the server's pod IP,
 and the client runs the warm-up pass, then the measurement. Completion is the client
 process exiting, and its final `-y C` summary line is read from the pod's termination
-message. Neither step needs `exec` into a pod. The warm-up pass defaults to 10 s, and its
-duration is recorded in the run metadata as `warmup_duration_seconds`, `0` when disabled.
-For now it can be disabled through the library, but not from a test document: a document has
-no warm-up field yet.
+message. Neither step needs `exec` into a pod. The warm-up pass defaults to 10 s; a
+definition changes or disables it with the `warmup` parameter, under `spec.test.parameters`.
+Its duration is recorded in the run metadata as `warmup_duration_seconds`, and in the
+`parameters` column of the result files, `0` and `0s` when disabled.
 
 ### Exporter
 

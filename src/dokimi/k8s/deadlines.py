@@ -179,15 +179,18 @@ def workload_budget(
     )
 
 
-def job_budget_for(definition: TestDefinition) -> JobBudget:
+def job_budget_for(
+    definition: TestDefinition, *, warmup_seconds: float = DEFAULT_WARMUP_SECONDS
+) -> JobBudget:
     """The orchestrator Job's budget for *definition*.
 
     Computed at submission, before the Job plans anything. Milestone-01 has exactly one
     pair, so the plan follows from the definition; general matrices need an upper bound
-    on the plan instead.
+    on the plan instead. *warmup_seconds* is the warm-up its test type runs, as
+    :func:`dokimi.testtypes.warmup_seconds_for` reads it from the definition.
     """
     return JobBudget(
-        workloads=(workload_budget_for(definition),),
+        workloads=(workload_budget_for(definition, warmup_seconds=warmup_seconds),),
         preflight=DEFAULT_PREFLIGHT_SECONDS,
         diagnostics=DEFAULT_DIAGNOSTICS_SECONDS,
         cleanup=DEFAULT_CLEANUP_SECONDS,

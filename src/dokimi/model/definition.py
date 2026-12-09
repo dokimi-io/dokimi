@@ -195,10 +195,18 @@ class TestDefinition:
     labels: Mapping[str, str] = field(default_factory=dict)
     annotations: Mapping[str, str] = field(default_factory=dict)
 
+    #: Settings that belong to the test type, such as ``iperf2``'s ``warmup``, as written
+    #: under ``spec.test.parameters``. Only their spelling is checked here: which names
+    #: and values a test type accepts is its own to say, and
+    #: :func:`dokimi.testtypes.check_parameters` asks it when a definition is read. A
+    #: parameter not written takes the test type's default.
+    parameters: Mapping[str, str] = field(default_factory=dict)
+
     def __post_init__(self) -> None:
         _check_text("name", self.name, _NAME_PUNCTUATION)
         check_labels(self.labels)
         check_annotations(self.annotations)
+        _check_parameters(self.parameters)
         _check_node("source node", self.source_node)
         _check_node("target node", self.target_node)
         _check_text("results directory", self.results_directory, _PATH_PUNCTUATION, leading="./~")
@@ -225,6 +233,28 @@ _DNS_1123_MAX = 253
 _NAME_PUNCTUATION = frozenset("-_.:/()+,")
 #: Characters a path may contain besides letters, digits and single spaces.
 _PATH_PUNCTUATION = frozenset("-_./~+")
+
+
+#: A parameter's name, as a test type declares it: ``warmup``, ``targetBandwidth``.
+PARAMETER_NAME = re.compile(r"^[a-z][A-Za-z0-9]*$")
+#: A parameter's value: a duration, a bandwidth, a number or a word. Nothing that would
+#: mean something else in the suite the definition is rendered as, such as a space, ``=``
+#: or ``${``.
+PARAMETER_VALUE = re.compile(r"^[A-Za-z0-9._:+-]+$")
+
+
+def _check_parameters(parameters: Mapping[str, str]) -> None:
+    for name, value in parameters.items():
+        if not PARAMETER_NAME.match(name):
+            raise ConfigError(
+                f"{name!r} is not a parameter name: a lowercase letter, then letters and "
+                "digits, such as 'warmup'"
+            )
+        if not isinstance(value, str) or not PARAMETER_VALUE.match(value):
+            raise ConfigError(
+                f"parameter {name!r} is {value!r}, which is not a parameter value: letters, "
+                "digits and . _ : + -, such as '5s'"
+            )
 
 
 def _check_node(label: str, value: str) -> None:

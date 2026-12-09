@@ -11,6 +11,7 @@ keywords with their arguments, the report and the merge.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.metadata
 import io
 import sys
@@ -161,8 +162,24 @@ def test_a_yaml_test_runs_through_its_rendered_suite_like_a_robot_one(
             "target": "worker-02",
             "bandwidth": "1G",
             "duration": "30s",
+            "parameters": {},
         }
     )
+
+
+def test_the_test_types_parameters_reach_run_network_test(
+    tmp_path: Path, run_environment: None, network_test: list[dict[str, Any]]
+) -> None:
+    # Through the rendered suite and Robot's own argument passing, as the Job runs it.
+    definition = dataclasses.replace(
+        parse_file(EXAMPLES / "worker-01-to-worker-02-udp.yaml"), parameters={"warmup": "0s"}
+    )
+    artifacts = RunArtifacts(tmp_path, RUN_ID)
+
+    run_in_process(render_suite(definition, artifacts), artifacts.directory)
+
+    assert network_test[0]["parameters"] == {"warmup": "0s"}
+    assert network_test[0]["duration"] == "30s"
 
 
 def test_the_measurement_is_written_next_to_the_pairs_output(

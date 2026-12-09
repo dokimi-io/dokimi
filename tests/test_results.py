@@ -150,7 +150,7 @@ def test_the_definitions_labels_and_annotations_are_in_every_test_record(
         {"team": "netops"},
         {"ticket": "NET-1234"},
     )
-    assert TEST_COLUMNS[-2:] == ("labels", "annotations")
+    assert TEST_COLUMNS[-3:-1] == ("labels", "annotations")
     with (tmp_path / "tests.csv").open(encoding="utf-8", newline="") as file:
         cells = dict(zip(TEST_COLUMNS, list(csv.reader(file))[1], strict=True))
     assert cells["labels"] == '{"team":"netops"}'
@@ -310,3 +310,15 @@ def test_the_run_record_leads_with_its_schema(tmp_path: Path) -> None:
     document = json.loads(path.read_text(encoding="utf-8"))
     assert list(document) == ["schema", "run_id", "ended_at"]
     assert document["ended_at"] == "2026-10-02T12:00:00Z"
+
+
+def test_every_test_record_has_the_test_types_parameters_as_run(tmp_path: Path) -> None:
+    # Defaults included: the example sets no warm-up, and ran the default one.
+    tests = [read_outcome(tmp_path, "pair-001")]
+    rows = records_for_tests(IDENTITY, DEFINITION, PLAN, tests, {"pair-001": measured()}, {})
+
+    write_records(tmp_path, rows, [])
+
+    record = json.loads((tmp_path / "tests.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert record["parameters"] == {"warmup": "10s"}
+    assert TEST_COLUMNS[-1] == "parameters"

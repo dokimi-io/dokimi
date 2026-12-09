@@ -130,6 +130,22 @@
               "pattern": "^(?P<value>\\d+(?:\\.\\d+)?)(?P<suffix>[KMG]?)$",
               "exclusiveMinimum": 0,
               "description": "a bandwidth in bits per second: a number with an optional decimal K, M or G, such as 1G"
+            },
+            "parameters": {
+              "type": "object",
+              "description": "Settings of the test type's own, such as iperf2's warmup. Which names and values are accepted is the test type's to say, and dokimi checks them against its list when it reads the definition. A parameter not set takes the test type's default.",
+              "propertyNames": {
+                "pattern": "^[a-z][A-Za-z0-9]*$",
+                "description": "a parameter name: a lowercase letter, then letters and digits, such as warmup"
+              },
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "number"
+                ],
+                "pattern": "^[A-Za-z0-9._:+-]+$",
+                "description": "a parameter value: letters, digits and . _ : + -, such as 5s"
+              }
             }
           }
         },

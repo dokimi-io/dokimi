@@ -47,6 +47,9 @@ SERVICE_ACCOUNT = "dokimi"
 #: orchestration is under test.
 BANDWIDTH = "10M"
 DURATION = "10s"
+#: The warm-up before it, shorter than iperf2's default for the same reason. Set as a
+#: test-type parameter, so every run also proves one reaches the workload and the results.
+WARMUP = "2s"
 #: What every run must bring back, besides Robot's per-pair files.
 ARTIFACTS = (
     "output.xml",
@@ -131,6 +134,8 @@ def definition(name: str, source: str, target: str, criteria: Sequence[Criterion
         "    protocol: udp\n"
         f"    duration: {DURATION}\n"
         f"    targetBandwidth: {BANDWIDTH}\n"
+        "    parameters:\n"
+        f"      warmup: {WARMUP}\n"
         "  monitoring:\n"
         "    mode: managed\n"
         f"  validation:\n{validation}"
@@ -312,6 +317,10 @@ def happy_path(a: Acceptance) -> None:
         a.check(
             all(t.get("labels") == {"suite": "acceptance"} for t in tests),
             "and the definition's labels",
+        )
+        a.check(
+            all(t.get("parameters") == {"warmup": WARMUP} for t in tests),
+            f"and the warm-up it ran ({[t.get('parameters') for t in tests]})",
         )
     if (reports / "assertions.jsonl").is_file():
         outcomes = [r["outcome"] for r in _jsonl(reports / "assertions.jsonl")]
