@@ -32,7 +32,7 @@ otherwise need to grant permissions it does not itself hold.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -72,6 +72,7 @@ __all__ = [
     "MonitoringSelection",
     "NodeExporter",
     "SupportingExporter",
+    "detect_existing_prometheus",
     "detect_supporting_exporters",
     "find_deployed_node_exporter",
     "managed_manifests",
@@ -217,8 +218,23 @@ def detect_supporting_exporters(cluster: ResourceClient) -> list[SupportingExpor
     candidates, and the first match in namespace/name order wins, so the choice is
     stable across runs on an unchanged cluster.
     """
+    return _detect(cluster, _SUPPORTING_NAMES)
+
+
+def detect_existing_prometheus(cluster: ResourceClient) -> list[SupportingExporter]:
+    """A Prometheus the cluster already runs, found as the supporting exporters are.
+
+    Recorded in the run's footprint only: ``auto`` doesn't use one yet, and falls back to
+    ``managed``.
+    """
+    return _detect(cluster, {"prometheus": ("prometheus",)})
+
+
+def _detect(
+    cluster: ResourceClient, by_kind: Mapping[str, Sequence[str]]
+) -> list[SupportingExporter]:
     found: list[SupportingExporter] = []
-    for kind, names in _SUPPORTING_NAMES.items():
+    for kind, names in by_kind.items():
         candidates = [
             service
             for name in names

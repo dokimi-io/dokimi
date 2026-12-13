@@ -2516,3 +2516,129 @@ def test_prometheus_refuses_a_port_that_isnt_one(port: str) -> None:
         main(["prometheus", RUN_ID, "--port", port])
 
     assert exit_info.value.code == ExitCode.CONFIG_ERROR
+
+
+# -- the run's footprint (M2-11) ------------------------------------------------------
+
+
+def footprint(tmp_path: Path) -> dict[str, Any]:
+    report = json.loads((tmp_path / "artifacts" / RUN_ID / "diagnostics.json").read_text())
+    found: dict[str, Any] = report["footprint"]
+    return found
+
+
+def test_a_node_exporter_left_by_an_earlier_run_is_found_and_used(
+    job_cluster: FakeCluster, tmp_path: Path
+) -> None:
+    crashed = "20251231-100000-aaaaaa"
+    name = f"run-{crashed}-node-exporter"
+    job_cluster.store.put(
+        DAEMON_SET,
+        "dokimi-iperf2",
+        {
+            "metadata": {
+                "name": name,
+                "labels": ownership_labels(RunId(crashed), component="node-exporter"),
+            }
+        },
+    )
+
+    main(EXECUTE)
+
+    recorded_footprint = footprint(tmp_path)
+    assert {
+        "kind": "DaemonSet",
+        "namespace": "dokimi-iperf2",
+        "name": name,
+        "run_id": crashed,
+        "component": "node-exporter",
+        "test_id": "",
+        "used": True,
+        "controller": "",
+    } in recorded_footprint["found"]["earlier_runs"]
+    # Reused, not deployed a second time.
+    assert "DaemonSet" not in {entry["kind"] for entry in recorded_footprint["added"]}
+
+
+def test_what_the_run_deployed_is_recorded_as_added(
+    job_cluster: FakeCluster, robot: FakeRobotRunner, tmp_path: Path
+) -> None:
+    recorded(robot, holds=True)
+    robot.on_run = lambda: pair_pods(job_cluster)
+
+    main(EXECUTE)
+
+    added = {(entry["kind"], entry["component"]) for entry in footprint(tmp_path)["added"]}
+    # Created by the Job itself, and the pair's pods, which the Robot process created.
+    assert {("DaemonSet", "node-exporter"), ("Deployment", "prometheus")} <= added
+    assert {("Pod", "client"), ("Pod", "server")} <= added
+    assert footprint(tmp_path)["found"]["earlier_runs"] == []
+
+
+def test_a_run_that_kept_its_evidence_lists_exactly_what_it_kept(
+    job_cluster: FakeCluster, robot: FakeRobotRunner, tmp_path: Path
+) -> None:
+    recorded(robot, holds=False)
+    robot.on_run = lambda: pair_pods(job_cluster)
+
+    assert main(EXECUTE) == ExitCode.FAIL
+
+    left = footprint(tmp_path)["left"]
+    assert {entry["name"] for entry in left if entry["kind"] == "Pod"} == {
+        f"run-{RUN_ID}-pair-001-client",
+        f"run-{RUN_ID}-pair-001-server",
+    }
+    # The node-exporter it deployed always goes; its Prometheus is kept.
+    kinds = {(entry["kind"], entry["component"]) for entry in left}
+    assert ("DaemonSet", "node-exporter") not in kinds
+    assert ("Deployment", "prometheus") in kinds
+    # The run-start lock was taken and released by the claim: added, and not left.
+    assert "Lease" in {entry["kind"] for entry in footprint(tmp_path)["added"]}
+    assert "Lease" not in {kind for kind, _ in kinds}
+
+
+def node_exporter_pod(fake: FakeCluster) -> None:
+    """A pod of the run's node-exporter, which the fake keeps after its DaemonSet goes.
+
+    As a real cluster does for a moment: the garbage collector removes it shortly after.
+    """
+    from dokimi.k8s.identity import COMPONENT_LABEL  # noqa: PLC0415
+    from dokimi.k8s.resources import DAEMON_SET, POD  # noqa: PLC0415
+
+    (daemon_set,) = [
+        manifest
+        for manifest in fake.store.list(DAEMON_SET, "", "dokimi-iperf2")
+        if manifest["metadata"]["labels"].get(COMPONENT_LABEL) == "node-exporter"
+    ]
+    name = daemon_set["metadata"]["name"]
+    fake.store.put(
+        POD,
+        "dokimi-iperf2",
+        {
+            "metadata": {
+                "name": f"{name}-x2k",
+                "labels": ownership_labels(RunId(RUN_ID), component="node-exporter"),
+                "ownerReferences": [{"kind": "DaemonSet", "name": name, "controller": True}],
+            },
+            "spec": {"nodeName": "worker-01"},
+            "status": {"phase": "Running"},
+        },
+    )
+
+
+def test_a_passing_run_leaves_no_test_pods(
+    job_cluster: FakeCluster, robot: FakeRobotRunner, tmp_path: Path
+) -> None:
+    recorded(robot, holds=True)
+
+    def on_run() -> None:
+        pair_pods(job_cluster)
+        node_exporter_pod(job_cluster)
+
+    robot.on_run = on_run
+
+    assert main(EXECUTE) == ExitCode.PASS
+
+    left = footprint(tmp_path)["left"]
+    # Nor the node-exporter's pod, still listed but going with the DaemonSet the run deleted.
+    assert [entry for entry in left if entry["kind"] == "Pod"] == []

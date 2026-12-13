@@ -5,9 +5,18 @@ still change an interface, and its entry here says so.
 
 ## Unreleased
 
-- Runs with the `kubernetes` client 37 as well as 35 and 36. `submit` and `attach` used to
+**Added**
+
+- **`diagnostics.json` says what a run found, added and left** in its new `footprint`: what
+  the cluster already ran and what earlier runs left behind, each marked as used or not,
+  everything the run created, and, written once cleanup is done, what it left. So a run that
+  kept its evidence lists exactly what it kept.
+- **Runs with the `kubernetes` client 37** as well as 35 and 36. `submit` and `attach` used to
   stop while following a run under 37, which 0.1.0 avoided by staying below it. They now bound
   every read of the run's log and reopen it after a quiet minute, without a line twice or lost.
+
+**Fixed**
+
 - `submit` and `attach` follow a run on when the connection to its log drops, as a proxy that
   resets idle connections does, instead of stopping with an error. They wait 1, 2 and 4
   seconds before reopening, so a proxy that restarts has time to come back. A connection that
