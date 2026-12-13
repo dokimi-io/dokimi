@@ -5,6 +5,13 @@ still change an interface, and its entry here says so.
 
 ## Unreleased
 
+**Changed**
+
+- **The `iperf2` image takes Alpine's newest `python3` 3.14 revision** rather than an exact
+  one, which Alpine drops when it ships the next. `iperf` stays pinned exactly, since its
+  output is what the exporter parses. A release's image is still fixed by its digest, and
+  its SBOM lists the packages it resolved.
+
 **Added**
 
 - **`diagnostics.json` says what a run found, added and left** in its new `footprint`: what

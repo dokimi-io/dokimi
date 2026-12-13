@@ -150,6 +150,17 @@ jobs:
           cache-from: type=gha,scope=iperf2
           cache-to: type=gha,mode=max,scope=iperf2
 
+      # From the cache, this build can pass with a pin Alpine no longer resolves: the weekly
+      # iperf2-pins workflow builds without one. What it installed is said here either way.
+      - name: The packages it installed
+        run: |
+          {
+            echo "### iperf2 image packages"
+            echo '```'
+            docker run --rm iperf2:ci apk info -v 2>/dev/null | grep -E '^(iperf|python3)-[0-9]'
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: The container is not root
         run: |
           uid="$(docker run --rm iperf2:ci id -u)"
