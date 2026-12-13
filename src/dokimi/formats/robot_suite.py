@@ -215,7 +215,12 @@ def parse_robot(source: str) -> TestDefinition:
         )
 
     variables = suite.variables
-    labels, annotations = _labels_and_annotations(suite)
+    api_version = _api_version(suite)
+    if suite.parameters is not None and api_version == versions.V1ALPHA1:
+        raise ConfigError(
+            _needs_current(suite.parameters_line, PARAMETERS_ARGUMENT, "test-type parameters")
+        )
+    labels, annotations = _labels_and_annotations(suite, api_version)
     definition = TestDefinition(
         name=suite.documentation or suite.test_name,
         source_node=variables["SOURCE_NODE"],
@@ -243,20 +248,37 @@ def parse_robot(source: str) -> TestDefinition:
     return definition
 
 
-def _labels_and_annotations(suite: _Suite) -> tuple[dict[str, str], dict[str, str]]:
-    """The suite's labels and annotations, from its metadata, once its version allows them.
+def _api_version(suite: _Suite) -> str:
+    """The format version the suite says it is written for.
 
-    Without ``apiVersion`` a suite is one written for 0.1, which had neither, so a label
-    in it names the version that introduced them rather than being read silently.
+    Without ``apiVersion`` a suite is one written for 0.1, ``dokimi.io/v1alpha1``. What a
+    later version introduced, labels, annotations and test-type parameters, then names the
+    version rather than being read silently.
     """
+    if API_VERSION_METADATA not in suite.metadata:
+        return versions.V1ALPHA1
+    value, line = suite.metadata[API_VERSION_METADATA]
+    try:
+        return versions.check_supported(value)
+    except ConfigError as error:
+        raise ConfigError(f"line {line}: {error}") from None
+
+
+def _needs_current(line: int, what: str, lacks: str) -> str:
+    """Why *what*, on *line*, is refused in a suite without ``apiVersion``."""
+    return (
+        f"line {line}: {what} needs a suite written for {versions.CURRENT}, which says so "
+        f"with `Metadata    {API_VERSION_METADATA}    {versions.CURRENT}`. A suite without "
+        f"it is read as {versions.V1ALPHA1}, which has no {lacks}"
+    )
+
+
+def _labels_and_annotations(
+    suite: _Suite, api_version: str
+) -> tuple[dict[str, str], dict[str, str]]:
+    """The suite's labels and annotations, from its metadata, once its version allows them."""
     metadata = dict(suite.metadata)
-    api_version = versions.V1ALPHA1
-    if API_VERSION_METADATA in metadata:
-        value, line = metadata.pop(API_VERSION_METADATA)
-        try:
-            api_version = versions.check_supported(value)
-        except ConfigError as error:
-            raise ConfigError(f"line {line}: {error}") from None
+    metadata.pop(API_VERSION_METADATA, None)
     labels: dict[str, str] = {}
     annotations: dict[str, str] = {}
     for name, (value, line) in metadata.items():
@@ -270,12 +292,7 @@ def _labels_and_annotations(suite: _Suite) -> tuple[dict[str, str], dict[str, st
                 f"{API_VERSION_METADATA!r}, {LABEL_PREFIX}<key> and {ANNOTATION_PREFIX}<key>"
             )
         if api_version == versions.V1ALPHA1:
-            raise ConfigError(
-                f"line {line}: Metadata {name} needs a suite written for {versions.CURRENT}, "
-                f"which says so with `Metadata    {API_VERSION_METADATA}    "
-                f"{versions.CURRENT}`. A suite without it is read as {versions.V1ALPHA1}, "
-                "which has no labels or annotations"
-            )
+            raise ConfigError(_needs_current(line, f"Metadata {name}", "labels or annotations"))
     return labels, annotations
 
 
@@ -287,8 +304,9 @@ class _Suite:
     #: Suite metadata by name: its value, and the line it is on.
     metadata: dict[str, tuple[str, int]] = field(default_factory=dict)
     variables: dict[str, str] = field(default_factory=dict)
-    #: ``&{TEST_PARAMETERS}``, if the suite sets it.
+    #: ``&{TEST_PARAMETERS}``, if the suite sets it, and the line it is set on.
     parameters: dict[str, str] | None = None
+    parameters_line: int = 0
     test_name: str | None = None
     network_test_calls: int = 0
     #: Whether ``Run Network Test`` is passed ``&{TEST_PARAMETERS}``.
@@ -349,6 +367,7 @@ def _read(model: Any) -> _Suite:
                     raise ConfigError(_unsupported(statement, _describe(statement)))
                 if str(statement.name).strip().startswith("&{"):
                     suite.parameters = _parameters(statement, suite.parameters)
+                    suite.parameters_line = statement.lineno
                     continue
                 name, values = _variable(statement)
                 if name not in known:

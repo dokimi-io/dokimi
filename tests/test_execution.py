@@ -508,5 +508,6 @@ def test_the_test_types_parameters_reach_its_pods() -> None:
 
 def test_a_field_of_the_test_given_as_a_parameter_is_refused() -> None:
     kubelet = owned(Kubelet())
-    with pytest.raises(ConfigError, match="arguments of the test, not parameters"):
+    # Worded as the parsers word it: the run checks again what they already refused.
+    with pytest.raises(ConfigError, match=r"iperf2 takes 'duration' as a field of the test"):
         run(kubelet, client_finishes(kubelet), parameters={"duration": "1s"})

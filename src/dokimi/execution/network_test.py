@@ -32,7 +32,7 @@ from dokimi.k8s.resources import KubernetesResources, ResourceClient
 from dokimi.measurement import Measurement, fetch_metrics, measure
 from dokimi.model import ConfigError, Duration, TestType
 from dokimi.run_identity import RunId
-from dokimi.testtypes import plugin_for
+from dokimi.testtypes import plugin_for, refuse_fields_as_parameters
 from dokimi.testtypes.interface import DeployedWorkload, Placement, Role, TestTypePlugin
 from dokimi.testtypes.lifecycle import deploy, start_when_ready, wait_for_completion
 
@@ -139,11 +139,7 @@ def run_network_test(
         raise TypeError(f"the {kind.value} plugin cannot report how its test finished")
     fields = {"protocol": protocol, "targetBandwidth": bandwidth, "duration": duration}
     extra = dict(parameters or {})
-    if set(extra) & set(fields):
-        raise ConfigError(
-            f"{', '.join(sorted(set(extra) & set(fields)))} are arguments of the test, not "
-            "parameters"
-        )
+    refuse_fields_as_parameters(kind.value, extra)
     params = plugin.parameter_schema().validate({**extra, **fields})
     spec = plugin.workload(
         params,

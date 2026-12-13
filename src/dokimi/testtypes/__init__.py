@@ -15,12 +15,15 @@ and :func:`check_parameters` checks it against the test type's own list.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from dokimi.model import ConfigError, Duration, TestDefinition, TestType
 from dokimi.testtypes.interface import TestParameters, TestTypePlugin, WorkloadImage
 from dokimi.testtypes.iperf2 import Iperf2
 
 __all__ = [
     "FIELD_PARAMETERS",
+    "refuse_fields_as_parameters",
     "check_parameters",
     "parameters_for",
     "plugin_for",
@@ -54,6 +57,20 @@ def parameters_for(definition: TestDefinition) -> dict[str, str]:
     }
 
 
+def refuse_fields_as_parameters(test_type: str, names: Iterable[str]) -> None:
+    """Refuse, naming *test_type*, any of *names* that is a field of ``spec.test`` of its own.
+
+    Raises:
+        ConfigError: for ``protocol``, ``targetBandwidth`` or ``duration`` among *names*.
+    """
+    as_fields = sorted(set(names) & set(FIELD_PARAMETERS))
+    if as_fields:
+        raise ConfigError(
+            f"{test_type} takes {', '.join(repr(name) for name in as_fields)} as a field of "
+            "the test, not as a parameter: " + ", ".join(f"spec.test.{name}" for name in as_fields)
+        )
+
+
 def check_parameters(definition: TestDefinition) -> TestParameters:
     """*definition*'s parameters, checked by its test type: what a run would run with.
 
@@ -64,12 +81,7 @@ def check_parameters(definition: TestDefinition) -> TestParameters:
     """
     test_type = definition.test_type.value
     schema = plugin_for(definition.test_type).parameter_schema()
-    as_fields = sorted(set(definition.parameters) & set(FIELD_PARAMETERS))
-    if as_fields:
-        raise ConfigError(
-            f"{test_type} takes {', '.join(repr(name) for name in as_fields)} as a field of "
-            "the test, not as a parameter: " + ", ".join(f"spec.test.{name}" for name in as_fields)
-        )
+    refuse_fields_as_parameters(test_type, definition.parameters)
     accepted = [name for name in schema.names if name not in FIELD_PARAMETERS]
     unknown = sorted(set(definition.parameters) - set(accepted))
     if unknown:
@@ -97,8 +109,8 @@ def type_parameters(definition: TestDefinition) -> dict[str, str]:
 def warmup_seconds_for(definition: TestDefinition) -> float:
     """The discarded warm-up pass *definition*'s workload runs before measuring, in seconds.
 
-    ``0`` when it is disabled, and for a test type without one. The Job's deadline is
-    computed from it at submission.
+    ``0`` when it is disabled. A test type added later decides its own here: the
+    ``match`` names each one. The Job's deadline is computed from it at submission.
     """
     params = check_parameters(definition)
     match definition.test_type:

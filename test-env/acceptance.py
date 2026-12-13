@@ -320,7 +320,19 @@ def happy_path(a: Acceptance) -> None:
         )
         a.check(
             all(t.get("parameters") == {"warmup": WARMUP} for t in tests),
-            f"and the warm-up it ran ({[t.get('parameters') for t in tests]})",
+            f"and the warm-up it was given ({[t.get('parameters') for t in tests]})",
+        )
+    if (reports / "output.xml").is_file():
+        # tests.jsonl records the definition the orchestrator parsed. What the workload ran
+        # is in its run metadata, which DokimiLibrary logs into output.xml: that the 2 s
+        # reached it shows the parameter crossed the suite and Robot's argument binding.
+        logged = re.findall(
+            r"warmup_duration_seconds: ([0-9.]+)<",
+            (reports / "output.xml").read_text(encoding="utf-8"),
+        )
+        a.check(
+            logged == [WARMUP.removesuffix("s")],
+            f"and the workload warmed up for {WARMUP} (output.xml logs {logged})",
         )
     if (reports / "assertions.jsonl").is_file():
         outcomes = [r["outcome"] for r in _jsonl(reports / "assertions.jsonl")]

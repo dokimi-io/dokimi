@@ -183,6 +183,29 @@ def test_a_suite_whose_parameters_would_not_take_effect_is_refused(
         parse_robot(_suite(variable=variable, argument=argument))
 
 
+@pytest.mark.requires_robot
+def test_a_suite_without_api_version_cant_set_parameters() -> None:
+    # Without apiVersion a suite is v1alpha1, as 0.1 wrote it, which had no parameters:
+    # refused as its labels and annotations are, naming the line that would change.
+    with_parameters = _suite(variable=f"{PARAMETERS_ARGUMENT}    warmup=0s", argument=True)
+    v1alpha1 = "".join(
+        line
+        for line in with_parameters.splitlines(keepends=True)
+        if not line.startswith("Metadata")
+    )
+    line = v1alpha1.splitlines().index(f"{PARAMETERS_ARGUMENT}    warmup=0s") + 1
+
+    assert "apiVersion" in with_parameters
+    assert parse_robot(with_parameters).parameters == {"warmup": "0s"}
+    with pytest.raises(
+        ConfigError,
+        match=rf"^line {line}: &\{{TEST_PARAMETERS\}} needs a suite written for "
+        r"dokimi\.io/v1alpha2, which says so with `Metadata    apiVersion    "
+        r"dokimi\.io/v1alpha2`\. .* no test-type parameters$",
+    ):
+        parse_robot(v1alpha1)
+
+
 # -- what a run records and budgets ---------------------------------------------------
 
 

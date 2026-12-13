@@ -21,7 +21,8 @@ still change an interface, and its entry here says so.
 
 - **A test type's own parameters in the definition, under `spec.test.parameters`:**
   `iperf2`'s warm-up pass, `warmup: 5s`, or `warmup: 0s` to disable it. In a `.robot` suite
-  they are `&{TEST_PARAMETERS}    warmup=5s`, passed to `Run Network Test`. A parameter the
+  they are `&{TEST_PARAMETERS}    warmup=5s`, passed to `Run Network Test`, in a suite that
+  says `Metadata    apiVersion    dokimi.io/v1alpha2`, as labels need it too. A parameter the
   test type doesn't accept, or a value it refuses, is a configuration error naming the test
   type. The result files' new `parameters` column records what each test ran with, defaults
   included, and the Job's deadline counts the warm-up the test runs.
