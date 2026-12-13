@@ -33,7 +33,12 @@ from dokimi.k8s.resources import (
     bounded_api_client,
 )
 
-__all__ = ["LOG_READ_TIMEOUT_SECONDS", "LOG_REOPENS_AFTER_A_DROP", "KubernetesCluster"]
+__all__ = [
+    "LOG_READ_TIMEOUT_SECONDS",
+    "LOG_REOPENS_AFTER_A_DROP",
+    "LOG_REOPEN_PAUSE_SECONDS",
+    "KubernetesCluster",
+]
 
 _NOT_FOUND = 404
 
@@ -46,6 +51,11 @@ LOG_READ_TIMEOUT_SECONDS = 60.0
 #: with nothing new read in between. A proxy that resets idle connections drops one now and
 #: then; a connection that drops every time it is opened is gone, and is an error.
 LOG_REOPENS_AFTER_A_DROP = 3
+
+#: The pause before the first of those reopens, doubled for each one after it: 1, 2 and 4
+#: seconds. Reopened at once, all of them could be spent within the moment a proxy or the
+#: API server takes to restart.
+LOG_REOPEN_PAUSE_SECONDS = 1.0
 
 
 class KubernetesCluster:
@@ -61,6 +71,8 @@ class KubernetesCluster:
 
     #: Seconds on a clock that only goes forward; replaced in tests.
     _clock: Callable[[], float] = staticmethod(time.monotonic)
+    #: Waits between reopens of a dropped log stream; replaced in tests.
+    _sleep: Callable[[float], None] = staticmethod(time.sleep)
 
     def __init__(self, api: client.ApiClient) -> None:
         self._api = api
@@ -165,13 +177,18 @@ class KubernetesCluster:
         ``attach`` extract the run's artifacts from this log.
 
         A connection that drops mid-stream is opened again the same way, up to
-        :data:`LOG_REOPENS_AFTER_A_DROP` times in a row without a new line in between; after
+        :data:`LOG_REOPENS_AFTER_A_DROP` times in a row without a new line in between, each
+        after a pause that starts at :data:`LOG_REOPEN_PAUSE_SECONDS` and doubles; after
         that it is a :class:`ClusterError`.
         """
         what = f"streaming logs from {pod}"
         cursor = LogCursor()
         drops = 0
+        pause = 0.0
         while True:
+            if pause:
+                self._sleep(pause)
+                pause = 0.0
             since = cursor.since_seconds(self._clock())
             try:
                 with _transport(what):
@@ -203,6 +220,7 @@ class KubernetesCluster:
                         # Counted from the last stream that read a new line.
                         drops = 1 if cursor.followed > followed else drops + 1
                         if drops <= LOG_REOPENS_AFTER_A_DROP:
+                            pause = LOG_REOPEN_PAUSE_SECONDS * 2 ** (drops - 1)
                             continue  # dropped, perhaps by a proxy: open it again
                         raise
                     return

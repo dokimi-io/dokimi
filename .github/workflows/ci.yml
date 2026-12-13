@@ -92,8 +92,10 @@ jobs:
 
   kubernetes-majors:
     # uv.lock pins one kubernetes release, but a CLI installed from PyPI resolves any major
-    # pyproject.toml allows. Each is tested here, the floor included, without a cluster:
-    # the adapters' tests and mypy are where a change in the client's API shows.
+    # pyproject.toml allows. Each is tested here, the floor included, without a cluster.
+    # test_client_contract.py is where a change in the client's API shows: it sends every
+    # call the adapters make through the real client. mypy can't: it skips kubernetes's
+    # own types (follow_imports = "skip").
     name: kubernetes ${{ matrix.kubernetes }}
     runs-on: ubuntu-24.04
     strategy:
@@ -112,11 +114,9 @@ jobs:
           uv pip install "kubernetes==${{ matrix.kubernetes }}.*"
           uv pip list | grep -E '^kubernetes '
       # --no-sync, or uv run would put the locked version back.
-      - name: Type-check
-        run: uv run --no-sync mypy
-      - name: The adapters' tests
+      - name: The adapters' tests, through the real client
         run: >-
-          uv run --no-sync pytest tests/test_cluster_adapter.py
+          uv run --no-sync pytest tests/test_client_contract.py tests/test_cluster_adapter.py
           tests/test_kubernetes_adapter.py tests/test_log_follow.py
 
   image:

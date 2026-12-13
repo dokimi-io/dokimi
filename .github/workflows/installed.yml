@@ -16,8 +16,10 @@
 #
 # The daily run tests the newest kubernetes the bounds allow, so a major above the cap
 # stays invisible until someone raises it. The `beyond-the-cap` job looks for one daily
-# and, if there is one, runs the adapters' tests and mypy against it. Informational: it
-# fails nothing, and its summary is the signal to raise the cap one major.
+# and, if there is one, runs the adapters' tests against it, through the real client, and
+# says what it found in an issue: one per major, opened the first time and updated after
+# that. Nobody reads a scheduled job's summary, and a job that failed would only say
+# "fail", not whether to raise the cap.
 
 name: Installed CLI
 
@@ -37,6 +39,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # As in ci.yml, whose comment says why this version.
+  UV_VERSION: "0.12.18"
+
 jobs:
   installed:
     name: installed without the lock
@@ -47,7 +53,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
-          version: "0.12.18"
+          version: ${{ env.UV_VERSION }}
 
       - name: Install the CLI from the wheel, as a user would
         run: |
@@ -91,13 +97,15 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    continue-on-error: true
+    permissions:
+      contents: read
+      issues: write # the issue that says a major above the cap is out
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
-          version: "0.12.18"
+          version: ${{ env.UV_VERSION }}
 
       - name: Is there a kubernetes release above the cap?
         id: newest
@@ -105,6 +113,7 @@ jobs:
           newest="$(curl -fsS https://pypi.org/pypi/kubernetes/json | jq -r .info.version)"
           cap="$(grep -oE '"kubernetes>=[0-9]+,<[0-9]+"' pyproject.toml | grep -oE '<[0-9]+' | tr -d '<')"
           echo "version=$newest" >> "$GITHUB_OUTPUT"
+          echo "cap=$cap" >> "$GITHUB_OUTPUT"
           if [ "${newest%%.*}" -ge "$cap" ]; then
             echo "beyond=true" >> "$GITHUB_OUTPUT"
             echo "kubernetes $newest is out, above the cap of <$cap." | tee -a "$GITHUB_STEP_SUMMARY"
@@ -118,16 +127,45 @@ jobs:
           uv sync --locked --all-extras
           uv pip install "kubernetes==${{ steps.newest.outputs.version }}"
 
-      # --no-sync, or uv run would put the locked version back.
-      - name: The adapters' tests and mypy against it
+      # --no-sync, or uv run would put the locked version back. The result goes into the
+      # issue below, so a failure here doesn't stop the step.
+      - name: The adapters' tests against it, through the real client
+        id: tests
         if: steps.newest.outputs.beyond == 'true'
         run: |
-          status=0
-          uv run --no-sync mypy || status=1
-          uv run --no-sync pytest tests/test_cluster_adapter.py tests/test_kubernetes_adapter.py tests/test_log_follow.py || status=1
-          if [ "$status" = 0 ]; then
-            echo "The adapters' tests and mypy pass: worth a full run before the cap is raised." >> "$GITHUB_STEP_SUMMARY"
+          if uv run --no-sync pytest tests/test_client_contract.py tests/test_cluster_adapter.py \
+              tests/test_kubernetes_adapter.py tests/test_log_follow.py; then
+            echo "passed=true" >> "$GITHUB_OUTPUT"
           else
-            echo "The adapters' tests or mypy fail against it: see this job's log." >> "$GITHUB_STEP_SUMMARY"
+            echo "passed=false" >> "$GITHUB_OUTPUT"
           fi
-          exit "$status"
+
+      - name: Open or update the issue for this major
+        if: steps.newest.outputs.beyond == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.newest.outputs.version }}
+          CAP: ${{ steps.newest.outputs.cap }}
+          PASSED: ${{ steps.tests.outputs.passed }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          major="${VERSION%%.*}"
+          title="kubernetes $major is out, above the cap of <$CAP"
+          if [ "$PASSED" = true ]; then
+            result="The adapters' tests pass against it: worth a full run on the test environment before the cap is raised to <$((major + 1))."
+          else
+            result="The adapters' tests fail against it: see [the run]($RUN). The cap stays until dokimi works with it."
+          fi
+          body="$(printf '%s\n\n%s\n\n%s\n' \
+            "kubernetes **$VERSION** is the newest release on PyPI. pyproject.toml allows \`<$CAP\`, so no install resolves it yet." \
+            "$result" \
+            "Checked $(date -u +%Y-%m-%d) by the daily \`beyond-the-cap\` job ([run]($RUN)). It updates this issue every day until the cap is raised; close it then.")"
+          number="$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
+            --jq "map(select(.title == \"$title\")) | .[0].number // empty")"
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --body "$body"
+            echo "Updated #$number." >> "$GITHUB_STEP_SUMMARY"
+          else
+            gh issue create --title "$title" --body "$body"
+            echo "Opened an issue: $title." >> "$GITHUB_STEP_SUMMARY"
+          fi

@@ -9,8 +9,9 @@ still change an interface, and its entry here says so.
   stop while following a run under 37, which 0.1.0 avoided by staying below it. They now bound
   every read of the run's log and reopen it after a quiet minute, without a line twice or lost.
 - `submit` and `attach` follow a run on when the connection to its log drops, as a proxy that
-  resets idle connections does, instead of stopping with an error. A connection that drops
-  three times in a row without anything new read is still one.
+  resets idle connections does, instead of stopping with an error. They wait 1, 2 and 4
+  seconds before reopening, so a proxy that restarts has time to come back. A connection that
+  drops three times in a row without anything new read is still an error.
 
 ## 0.1.0 — 2026-11-25
 

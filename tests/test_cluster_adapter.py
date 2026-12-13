@@ -21,6 +21,7 @@ from urllib3.exceptions import MaxRetryError, ProtocolError, ReadTimeoutError
 
 from dokimi.k8s._kubernetes import (
     LOG_READ_TIMEOUT_SECONDS,
+    LOG_REOPEN_PAUSE_SECONDS,
     LOG_REOPENS_AFTER_A_DROP,
     KubernetesCluster,
 )
@@ -37,6 +38,7 @@ class CoreApi:
     def __init__(self, **failures: BaseException) -> None:
         self.failures = failures
         self.calls: list[str] = []
+        self.streams_opened: list[DroppingStream] = []
 
     def _call(self, name: str) -> None:
         self.calls.append(name)
@@ -61,25 +63,30 @@ class CoreApi:
 
     def read_namespaced_pod_log(self, **_: Any) -> Any:
         self._call("read_namespaced_pod_log")
-        return DroppingStream()
+        stream = DroppingStream()
+        self.streams_opened.append(stream)
+        return stream
 
 
 class DroppingStream:
     """A log stream whose connection drops after one line, the same line every time."""
 
-    released = False
+    def __init__(self) -> None:
+        self.released = 0
 
     def stream(self) -> Iterator[bytes]:
         yield b"2026-11-24T10:00:00Z phase 2\n"
         raise ProtocolError("Connection broken: IncompleteRead")
 
     def release_conn(self) -> None:
-        DroppingStream.released = True
+        self.released += 1
 
 
-def adapter(core: CoreApi) -> KubernetesCluster:
+def adapter(core: CoreApi, slept: list[float] | None = None) -> KubernetesCluster:
+    """The adapter over *core*, whose pauses are recorded in *slept* instead of waited."""
     cluster = KubernetesCluster(client.ApiClient())
     cluster._core = core
+    cluster._sleep = (slept if slept is not None else []).append
     return cluster
 
 
@@ -118,9 +125,8 @@ def test_a_log_stream_that_keeps_dropping_is_a_cluster_error_and_releases_its_co
             received.append(line)
 
     assert received == ["phase 2"]
-    assert core.calls.count("read_namespaced_pod_log") == 1 + LOG_REOPENS_AFTER_A_DROP
-    assert DroppingStream.released
-    assert DroppingStream.released
+    assert len(core.streams_opened) == 1 + LOG_REOPENS_AFTER_A_DROP
+    assert [stream.released for stream in core.streams_opened] == [1] * len(core.streams_opened)
 
 
 class ChunkedStream:
@@ -354,6 +360,29 @@ def test_drops_are_counted_from_the_last_stream_that_read_something_new() -> Non
     api = ReopeningApi(*streams, ChunkedStream())
 
     assert _following(api, now=[0.0]) == [f"line {i}" for i in range(len(streams))]
+
+
+def test_each_reopen_after_a_drop_waits_twice_as_long_as_the_one_before() -> None:
+    # Reopened at once, a proxy restarting would use up every reopen in milliseconds.
+    slept: list[float] = []
+
+    with pytest.raises(ClusterError, match="lost contact"):
+        list(adapter(CoreApi(), slept).stream_logs("ns", "pod", "orchestrator"))
+
+    assert slept == [LOG_REOPEN_PAUSE_SECONDS * 2**i for i in range(LOG_REOPENS_AFTER_A_DROP)]
+    assert slept == [1.0, 2.0, 4.0]
+
+
+def test_a_quiet_stream_is_reopened_without_a_pause() -> None:
+    # Silence is not a failure: the run is still going, and its next line is waited for.
+    api = ReopeningApi(
+        QuietStream(_stamped("2026-11-24T10:00:00Z a")),
+        ChunkedStream(_stamped("2026-11-24T10:00:01Z b")),
+    )
+    slept: list[float] = []
+
+    assert list(adapter(api, slept).stream_logs("ns", "pod", "orchestrator")) == ["a", "b"]
+    assert slept == []
 
 
 def test_a_connection_that_drops_every_time_it_is_opened_is_a_cluster_error() -> None:

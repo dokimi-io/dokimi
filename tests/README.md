@@ -50,6 +50,7 @@ $ uv run pytest -x -vv                          # stop at the first failure, ver
 | [`test_log_follow.py`](test_log_follow.py) | Following a log across reopened streams, without a cluster: lines from HTTP chunks, the kubelet's timestamps, and the cursor that drops what a reopened stream replays, no line twice or lost |
 | [`test_port_forward.py`](test_port_forward.py) | The local port `dokimi prometheus` listens on: each connection relayed both ways through a channel of its own, a late answer after the client stopped sending, and a refused channel ending only its connection |
 | [`test_kubernetes_adapter.py`](test_kubernetes_adapter.py) | The per-kind resource adapter builds real client methods, maps HTTP status to errors, and bounds every call by a request timeout |
+| [`test_client_contract.py`](test_client_contract.py) | Every call both adapters make goes through the real client library, against a local socket that hangs up, and ends in "lost contact", not in the client refusing its arguments, as kubernetes 37 refused them in #84 |
 | [`test_cli.py`](test_cli.py) | Every command, and the exit code each produces |
 | [`test_completion.py`](test_completion.py) | Shell completion: the scripts follow the parser, every option that takes a value has a decided completion, and each script completes in a real bash, zsh and fish. A shell that isn't installed is skipped, except in CI |
 | [`test_images.py`](test_images.py) | Orchestrator image resolution and override precedence |

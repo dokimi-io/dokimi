@@ -130,6 +130,20 @@ def test_a_newer_line_before_the_last_one_duplicates_rather_than_loses() -> None
     ]
 
 
+def test_a_replay_that_starts_inside_a_run_of_identical_lines_drops_the_next_new_line() -> None:
+    # The second edge in LogCursor's docstring, pinned so that a change to it is a decision:
+    # the replay starts after the first of two byte-identical lines, so only one comes by
+    # again, and the different line stamped the same nanosecond is taken for the replay.
+    cursor = LogCursor()
+    same = "2026-11-24T10:00:00.5Z tick"
+    _admitted(cursor, same, same)
+    cursor.reopened()
+
+    assert _admitted(cursor, same, "2026-11-24T10:00:00.5Z tock") == []
+    # The first line stamped later ends the replay, as it would anyway.
+    assert _admitted(cursor, "2026-11-24T10:00:01Z next") == ["next"]
+
+
 def test_a_reopened_cursor_that_had_yielded_nothing_drops_nothing() -> None:
     cursor = LogCursor()
     cursor.reopened()
