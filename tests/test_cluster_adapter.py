@@ -17,10 +17,16 @@ from typing import Any
 import pytest
 from kubernetes import client
 from kubernetes.client.exceptions import ApiException
-from urllib3.exceptions import MaxRetryError, ProtocolError
+from urllib3.exceptions import MaxRetryError, ProtocolError, ReadTimeoutError
 
-from dokimi.k8s._kubernetes import KubernetesCluster
+from dokimi.k8s._kubernetes import (
+    LOG_READ_TIMEOUT_SECONDS,
+    LOG_REOPEN_PAUSE_SECONDS,
+    LOG_REOPENS_AFTER_A_DROP,
+    KubernetesCluster,
+)
 from dokimi.k8s.cluster import ClusterError
+from dokimi.k8s.log_follow import RESUME_MARGIN_SECONDS
 from dokimi.k8s.resources import REQUEST_TIMEOUT_SECONDS
 
 NAMESPACE = {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "ns"}}
@@ -32,6 +38,7 @@ class CoreApi:
     def __init__(self, **failures: BaseException) -> None:
         self.failures = failures
         self.calls: list[str] = []
+        self.streams_opened: list[DroppingStream] = []
 
     def _call(self, name: str) -> None:
         self.calls.append(name)
@@ -56,25 +63,30 @@ class CoreApi:
 
     def read_namespaced_pod_log(self, **_: Any) -> Any:
         self._call("read_namespaced_pod_log")
-        return DroppingStream()
+        stream = DroppingStream()
+        self.streams_opened.append(stream)
+        return stream
 
 
 class DroppingStream:
-    """A log stream whose connection drops after one line."""
+    """A log stream whose connection drops after one line, the same line every time."""
 
-    released = False
+    def __init__(self) -> None:
+        self.released = 0
 
     def stream(self) -> Iterator[bytes]:
-        yield b"phase 2\n"
+        yield b"2026-11-24T10:00:00Z phase 2\n"
         raise ProtocolError("Connection broken: IncompleteRead")
 
     def release_conn(self) -> None:
-        DroppingStream.released = True
+        self.released += 1
 
 
-def adapter(core: CoreApi) -> KubernetesCluster:
+def adapter(core: CoreApi, slept: list[float] | None = None) -> KubernetesCluster:
+    """The adapter over *core*, whose pauses are recorded in *slept* instead of waited."""
     cluster = KubernetesCluster(client.ApiClient())
     cluster._core = core
+    cluster._sleep = (slept if slept is not None else []).append
     return cluster
 
 
@@ -103,7 +115,8 @@ def test_an_unreachable_api_server_is_a_cluster_error() -> None:
         adapter(core).find_pod("ns", "a=b")
 
 
-def test_a_log_stream_that_drops_is_a_cluster_error_and_releases_its_connection() -> None:
+def test_a_log_stream_that_keeps_dropping_is_a_cluster_error_and_releases_its_connection() -> None:
+    # Reopened after each drop, but every new stream drops before reading anything new.
     core = CoreApi()
     received: list[str] = []
 
@@ -112,7 +125,8 @@ def test_a_log_stream_that_drops_is_a_cluster_error_and_releases_its_connection(
             received.append(line)
 
     assert received == ["phase 2"]
-    assert DroppingStream.released
+    assert len(core.streams_opened) == 1 + LOG_REOPENS_AFTER_A_DROP
+    assert [stream.released for stream in core.streams_opened] == [1] * len(core.streams_opened)
 
 
 class ChunkedStream:
@@ -206,8 +220,178 @@ def test_every_call_is_bounded_by_a_request_timeout() -> None:
     streamed = api.timeouts.pop("read_namespaced_pod_log")
     assert set(api.timeouts.values()) == {REQUEST_TIMEOUT_SECONDS}
     assert len(api.timeouts) == 6
-    # The log stream bounds its connect, not its read: a run can be quiet for its tests.
-    assert streamed == (REQUEST_TIMEOUT_SECONDS, None)
+    # The log stream bounds its read too, which kubernetes 37 insists on, and reopens the
+    # stream when a quiet run outlasts it.
+    assert streamed == (REQUEST_TIMEOUT_SECONDS, LOG_READ_TIMEOUT_SECONDS)
+
+
+# -- following a quiet run: reopening the log stream ----------------------------------
+
+
+class QuietStream(ChunkedStream):
+    """Yields its chunks, then goes quiet until the read times out."""
+
+    def stream(self) -> Iterator[bytes]:
+        yield from self.chunks
+        raise ReadTimeoutError(None, "/log", "Read timed out.")  # type: ignore[arg-type]
+
+
+class ReopeningApi(CoreApi):
+    """Hands out one prepared stream per call, and records what each call asked for."""
+
+    def __init__(self, *streams: Any) -> None:
+        super().__init__()
+        self.streams = list(streams)
+        self.asked: list[dict[str, Any]] = []
+
+    def read_namespaced_pod_log(self, **kwargs: Any) -> Any:
+        self.asked.append(kwargs)
+        return self.streams.pop(0)
+
+
+def _stamped(*lines: str) -> bytes:
+    return "".join(f"{line}\n" for line in lines).encode()
+
+
+def _following(api: ReopeningApi, now: list[float]) -> list[str]:
+    cluster = adapter(api)
+    cluster._clock = lambda: now[0]
+    return list(cluster.stream_logs("ns", "pod", "orchestrator"))
+
+
+def test_a_quiet_run_is_followed_on_without_a_line_twice_or_lost() -> None:
+    # The second stream starts before the last line seen and replays it, as the kubelet does.
+    api = ReopeningApi(
+        QuietStream(_stamped("2026-11-24T10:00:00.1Z phase 2", "2026-11-24T10:00:01.2Z phase 3")),
+        ChunkedStream(
+            _stamped(
+                "2026-11-24T10:00:00.1Z phase 2",
+                "2026-11-24T10:00:01.2Z phase 3",
+                "2026-11-24T10:01:30Z phase 4",
+                "2026-11-24T10:01:31.000000001Z ",
+            )
+        ),
+    )
+
+    assert _following(api, now=[100.0]) == ["phase 2", "phase 3", "phase 4", ""]
+    first, second = api.asked
+    assert first["timestamps"] is True
+    assert "since_seconds" not in first
+    # Nothing has passed on the clock: the margin alone.
+    assert second["since_seconds"] == RESUME_MARGIN_SECONDS
+
+
+def test_a_reopened_stream_starts_from_when_the_last_line_arrived() -> None:
+    now = [100.0]
+
+    class Advancing(QuietStream):
+        def stream(self) -> Iterator[bytes]:
+            yield from self.chunks
+            now[0] += LOG_READ_TIMEOUT_SECONDS + 0.5  # the read that timed out
+            raise ReadTimeoutError(None, "/log", "Read timed out.")  # type: ignore[arg-type]
+
+    api = ReopeningApi(Advancing(_stamped("2026-11-24T10:00:00Z a")), ChunkedStream())
+
+    _following(api, now)
+
+    assert api.asked[1]["since_seconds"] == 61 + RESUME_MARGIN_SECONDS
+
+
+def test_a_line_repeated_at_the_resume_point_is_neither_doubled_nor_dropped() -> None:
+    # Two identical lines yielded before the timeout, a third after: all three, once each.
+    same = "2026-11-24T10:00:00.5Z tick"
+    api = ReopeningApi(
+        QuietStream(_stamped("2026-11-24T10:00:00.4Z go", same, same)),
+        ChunkedStream(_stamped("2026-11-24T10:00:00.4Z go", same, same, same)),
+    )
+
+    assert _following(api, now=[0.0]) == ["go", "tick", "tick", "tick"]
+
+
+def test_a_line_stamped_out_of_order_is_kept() -> None:
+    # stdout and stderr are stamped separately, so a later line can carry an earlier time.
+    api = ReopeningApi(
+        QuietStream(_stamped("2026-11-24T10:00:02Z out", "2026-11-24T10:00:01.9Z err")),
+        ChunkedStream(
+            _stamped(
+                "2026-11-24T10:00:02Z out",
+                "2026-11-24T10:00:01.9Z err",
+                "2026-11-24T10:00:01.95Z late err",
+            )
+        ),
+    )
+
+    assert _following(api, now=[0.0]) == ["out", "err", "late err"]
+
+
+def test_a_replay_that_starts_after_the_last_line_loses_nothing() -> None:
+    api = ReopeningApi(
+        QuietStream(_stamped("2026-11-24T10:00:00Z a")),
+        ChunkedStream(_stamped("2026-11-24T10:00:05Z b")),
+    )
+
+    assert _following(api, now=[0.0]) == ["a", "b"]
+
+
+class DroppedStream(ChunkedStream):
+    """Yields its chunks, then the connection drops, as a proxy resetting it would."""
+
+    def stream(self) -> Iterator[bytes]:
+        yield from self.chunks
+        raise ProtocolError("Connection broken: IncompleteRead")
+
+
+def test_a_dropped_connection_is_followed_on_without_a_line_twice_or_lost() -> None:
+    api = ReopeningApi(
+        DroppedStream(_stamped("2026-11-24T10:00:00Z a", "2026-11-24T10:00:01Z b")),
+        ChunkedStream(_stamped("2026-11-24T10:00:01Z b", "2026-11-24T10:00:02Z c")),
+    )
+
+    assert _following(api, now=[0.0]) == ["a", "b", "c"]
+    assert api.asked[1]["since_seconds"] == RESUME_MARGIN_SECONDS
+
+
+def test_drops_are_counted_from_the_last_stream_that_read_something_new() -> None:
+    # A drop on every stream is fine as long as each one moves the run on.
+    streams = [
+        DroppedStream(_stamped(*(f"2026-11-24T10:00:0{i}Z line {i}" for i in range(n + 1))))
+        for n in range(LOG_REOPENS_AFTER_A_DROP + 2)
+    ]
+    api = ReopeningApi(*streams, ChunkedStream())
+
+    assert _following(api, now=[0.0]) == [f"line {i}" for i in range(len(streams))]
+
+
+def test_each_reopen_after_a_drop_waits_twice_as_long_as_the_one_before() -> None:
+    # Reopened at once, a proxy restarting would use up every reopen in milliseconds.
+    slept: list[float] = []
+
+    with pytest.raises(ClusterError, match="lost contact"):
+        list(adapter(CoreApi(), slept).stream_logs("ns", "pod", "orchestrator"))
+
+    assert slept == [LOG_REOPEN_PAUSE_SECONDS * 2**i for i in range(LOG_REOPENS_AFTER_A_DROP)]
+    assert slept == [1.0, 2.0, 4.0]
+
+
+def test_a_quiet_stream_is_reopened_without_a_pause() -> None:
+    # Silence is not a failure: the run is still going, and its next line is waited for.
+    api = ReopeningApi(
+        QuietStream(_stamped("2026-11-24T10:00:00Z a")),
+        ChunkedStream(_stamped("2026-11-24T10:00:01Z b")),
+    )
+    slept: list[float] = []
+
+    assert list(adapter(api, slept).stream_logs("ns", "pod", "orchestrator")) == ["a", "b"]
+    assert slept == []
+
+
+def test_a_connection_that_drops_every_time_it_is_opened_is_a_cluster_error() -> None:
+    same = _stamped("2026-11-24T10:00:00Z a")
+    api = ReopeningApi(*(DroppedStream(same) for _ in range(LOG_REOPENS_AFTER_A_DROP + 1)))
+
+    with pytest.raises(ClusterError, match="lost contact"):
+        _following(api, now=[0.0])
+    assert len(api.asked) == LOG_REOPENS_AFTER_A_DROP + 1
 
 
 # -- port-forward ---------------------------------------------------------------------------
@@ -346,3 +530,12 @@ def test_a_question_the_api_server_cant_answer_leaves_it_to_the_forwards(
     failure: BaseException,
 ) -> None:
     assert asking(AuthorizationApi(failure=failure)).may_port_forward("dokimi-iperf2") is None
+
+
+def test_an_answer_without_a_status_leaves_it_to_the_forwards() -> None:
+    # The API declares a review's status optional: no status is no answer, not a crash.
+    class Unanswered(AuthorizationApi):
+        def create_self_subject_access_review(self, body: Any, **kwargs: Any) -> Any:
+            return SimpleNamespace(status=None)
+
+    assert asking(Unanswered()).may_port_forward("dokimi-iperf2") is None
