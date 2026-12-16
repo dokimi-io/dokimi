@@ -24,19 +24,26 @@ from typing import Any, Protocol
 from dokimi.k8s.cluster import ClusterError
 
 __all__ = [
+    "CLUSTER_ROLE",
+    "CLUSTER_ROLE_BINDING",
     "CONFIG_MAP",
     "REQUEST_TIMEOUT_SECONDS",
     "DAEMON_SET",
     "DEPLOYMENT",
     "JOB",
+    "KINDS",
     "LEASE",
+    "NAMESPACE",
     "POD",
+    "ROLE",
+    "ROLE_BINDING",
     "SERVICE",
     "SERVICE_ACCOUNT",
     "STATEFUL_SET",
     "AlreadyExistsError",
     "ClusterError",
     "ConflictError",
+    "ForbiddenError",
     "Kind",
     "KubernetesResources",
     "Manifest",
@@ -70,7 +77,11 @@ def bounded_api_client() -> Any:
 
 @dataclass(frozen=True)
 class Kind:
-    """A namespaced resource kind, and where the official client keeps its methods."""
+    """A resource kind, and where the official client keeps its methods.
+
+    Most kinds are namespaced. A cluster-scoped one, such as a Namespace or a ClusterRole,
+    has no namespace: :class:`ResourceClient` takes ``""`` for it, and ignores it.
+    """
 
     api_version: str
     kind: str
@@ -78,6 +89,7 @@ class Kind:
     method_name: str
     #: Which of the adapter's API groups serves it.
     api: str
+    namespaced: bool = True
 
     def __str__(self) -> str:
         return self.kind
@@ -92,6 +104,41 @@ DEPLOYMENT = Kind("apps/v1", "Deployment", "deployment", "apps")
 DAEMON_SET = Kind("apps/v1", "DaemonSet", "daemon_set", "apps")
 STATEFUL_SET = Kind("apps/v1", "StatefulSet", "stateful_set", "apps")
 LEASE = Kind("coordination.k8s.io/v1", "Lease", "lease", "coordination")
+ROLE = Kind("rbac.authorization.k8s.io/v1", "Role", "role", "rbac")
+ROLE_BINDING = Kind("rbac.authorization.k8s.io/v1", "RoleBinding", "role_binding", "rbac")
+NAMESPACE = Kind("v1", "Namespace", "namespace", "core", namespaced=False)
+CLUSTER_ROLE = Kind(
+    "rbac.authorization.k8s.io/v1", "ClusterRole", "cluster_role", "rbac", namespaced=False
+)
+CLUSTER_ROLE_BINDING = Kind(
+    "rbac.authorization.k8s.io/v1",
+    "ClusterRoleBinding",
+    "cluster_role_binding",
+    "rbac",
+    namespaced=False,
+)
+
+#: Every kind above, by its manifest's ``apiVersion`` and ``kind``: how a manifest read from
+#: a file finds the client methods that create it.
+KINDS: dict[tuple[str, str], Kind] = {
+    (each.api_version, each.kind): each
+    for each in (
+        CONFIG_MAP,
+        POD,
+        SERVICE,
+        SERVICE_ACCOUNT,
+        JOB,
+        DEPLOYMENT,
+        DAEMON_SET,
+        STATEFUL_SET,
+        LEASE,
+        ROLE,
+        ROLE_BINDING,
+        NAMESPACE,
+        CLUSTER_ROLE,
+        CLUSTER_ROLE_BINDING,
+    )
+}
 
 
 class AlreadyExistsError(ClusterError):
@@ -104,6 +151,10 @@ class ConflictError(ClusterError):
 
 class NotFoundError(ClusterError):
     """The object does not exist (HTTP 404)."""
+
+
+class ForbiddenError(ClusterError):
+    """The credentials in use may not do this (HTTP 403)."""
 
 
 class ResourceClient(Protocol):
@@ -159,6 +210,7 @@ class KubernetesResources:
             "apps": client.AppsV1Api(self._api_client),
             "batch": client.BatchV1Api(self._api_client),
             "coordination": client.CoordinationV1Api(self._api_client),
+            "rbac": client.RbacAuthorizationV1Api(self._api_client),
         }
 
     @classmethod
@@ -179,10 +231,15 @@ class KubernetesResources:
         return cls(bounded_api_client())
 
     def create(self, kind: Kind, namespace: str, body: Manifest) -> Manifest:
+        if not kind.namespaced:
+            method = self._method(kind, f"create_{kind.method_name}")
+            return self._call(method, body=body, on_conflict=AlreadyExistsError)
         method = self._method(kind, f"create_namespaced_{kind.method_name}")
         return self._call(method, namespace=namespace, body=body, on_conflict=AlreadyExistsError)
 
     def get(self, kind: Kind, namespace: str, name: str) -> Manifest:
+        if not kind.namespaced:
+            return self._call(self._method(kind, f"read_{kind.method_name}"), name=name)
         method = self._method(kind, f"read_namespaced_{kind.method_name}")
         return self._call(method, name=name, namespace=namespace)
 
@@ -244,6 +301,8 @@ class KubernetesResources:
                 raise NotFoundError(error.reason) from error
             if error.status == 409:
                 raise on_conflict(error.reason) from error
+            if error.status == 403:
+                raise ForbiddenError(f"HTTP 403: {error.reason}") from error
             raise ClusterError(f"HTTP {error.status}: {error.reason}") from error
         serialized: Manifest = self._api_client.sanitize_for_serialization(result) or {}
         return serialized

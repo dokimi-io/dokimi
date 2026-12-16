@@ -1,9 +1,14 @@
 # What the orchestrator Job needs from the cluster, and nothing more.
 #
-# Apply once per cluster, then submit with `--service-account dokimi`:
+# Needed once per cluster. The first `dokimi submit` applies it when the service account
+# `dokimi` is missing and the submitter may create RBAC objects; otherwise an administrator
+# applies it:
 #
 #   kubectl apply -f deploy/rbac.yaml
-#   dokimi submit test.yaml --service-account dokimi
+#
+# Runs use the `dokimi` service account it creates, with no flag. When dokimi applies the
+# file, it creates only what is missing and changes nothing that is there, so an adapted
+# installation stays as it is; `kubectl apply` updates what is there.
 #
 # This also creates the two namespaces a run needs. A run never creates a namespace, so
 # without this file there is nowhere to submit to and no run-start lock.

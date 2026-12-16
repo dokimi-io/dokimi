@@ -26,7 +26,6 @@ $ export PATH="$PWD/.test-env/bin:$PATH"
 $ test-env/test-env.sh up kind-kindnet
 $ out=$(test-env/test-env.sh images) && eval "$out"
 $ export KUBECONFIG=.test-env/kubeconfig
-$ kubectl apply -f deploy/rbac.yaml
 ```
 
 `images` builds the orchestrator and `iperf2` images from your checkout and loads them into the
@@ -35,13 +34,15 @@ and set `DOKIMI_CLUSTER=test-env` yourself: the release uses its own published i
 examples name `dokimi-worker`, `dokimi-worker2` and `dokimi-worker3`, the workers every kind
 profile has.
 
-Each run takes a little over a minute, preflight and warm-up included. Its reports come back to
+The first submit installs what dokimi needs in the cluster, `deploy/rbac.yaml`, and says so:
+the test environment's kubeconfig is a cluster administrator's. Each run takes a little over a
+minute, preflight and warm-up included. Its reports come back to
 `./results/<run-id>/`.
 
 ## 1. A baseline
 
 ```console
-$ uv run dokimi submit examples/kind/01-tcp-baseline.yaml --service-account dokimi
+$ uv run dokimi submit examples/kind/01-tcp-baseline.yaml
 $ echo $?
 0
 ```
@@ -52,7 +53,7 @@ holds every criterion with its measured value, one line each.
 ## 2. An SLA, in Robot Framework
 
 ```console
-$ uv run dokimi submit examples/kind/02-udp-voice-sla.robot --service-account dokimi
+$ uv run dokimi submit examples/kind/02-udp-voice-sla.robot
 $ uv run dokimi convert --to yaml examples/kind/02-udp-voice-sla.robot
 ```
 
@@ -62,7 +63,7 @@ jitter. `convert` prints the same test as YAML: the two formats are equal peers.
 ## 3. A failure, and its cause
 
 ```console
-$ uv run dokimi submit examples/kind/03-udp-beyond-one-flow.yaml --service-account dokimi
+$ uv run dokimi submit examples/kind/03-udp-beyond-one-flow.yaml
 $ echo $?
 1
 ```
@@ -111,7 +112,7 @@ spec:
       app.kubernetes.io/component: server
   policyTypes: [Ingress]
 EOF
-$ uv run dokimi preflight examples/kind/01-tcp-baseline.yaml --service-account dokimi
+$ uv run dokimi preflight examples/kind/01-tcp-baseline.yaml
 dokimi: cluster not ready (connectivity): the probe of pair-001 (dokimi-worker -> dokimi-worker2): no TCP to the server pod at 10.244.1.11:5001 arrived
 $ echo $?
 4

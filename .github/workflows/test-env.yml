@@ -79,7 +79,8 @@ jobs:
           uv sync --locked
           export KUBECONFIG="$PWD/.test-env/kubeconfig"
           out=$(test-env/test-env.sh images) && eval "$out"
-          kubectl apply -f deploy/rbac.yaml
+          # No kubectl apply -f deploy/rbac.yaml: the first submit installs it, as it
+          # does for a user.
           uv run python test-env/acceptance.py
 
       - name: Tear down, and verify nothing remains

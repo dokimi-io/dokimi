@@ -93,9 +93,9 @@ class KubernetesCluster:
                 if error.status == _NOT_FOUND:
                     raise ClusterError(
                         f"namespace {namespace!r} does not exist. A run never creates a "
-                        "namespace: an administrator creates it once, with "
-                        "deploy/rbac.yaml for the default one, and after that submitting "
-                        "needs only namespaced permissions."
+                        "namespace: dokimi installs its default one on first use, and "
+                        "any other one an administrator creates, with a copy of "
+                        "deploy/rbac.yaml whose namespace is changed."
                     ) from error
                 raise ClusterError(_explain(error, f"creating {kind} {_name(body)}")) from error
         return self._to_dict(created)
@@ -259,8 +259,9 @@ class KubernetesCluster:
                 raise ClusterError(
                     "listing nodes was refused. Planning resolves the definition's nodes "
                     "against the cluster, which needs `get` and `list` on nodes — a "
-                    "cluster-wide permission. deploy/rbac.yaml grants exactly that; apply "
-                    "it, then submit with --service-account dokimi."
+                    "cluster-wide permission. The service account dokimi, which "
+                    "deploy/rbac.yaml creates, has exactly that; runs use it unless "
+                    "--service-account or DOKIMI_SERVICE_ACCOUNT names another one."
                 ) from error
             raise ClusterError(_explain(error, "listing nodes")) from error
         return [self._to_dict(node) for node in nodes.items]

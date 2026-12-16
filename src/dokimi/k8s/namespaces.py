@@ -8,7 +8,8 @@ may override it.
 
 The namespace is shared across runs, so it is never run-owned: this module only names
 it. Creating it is an installation step, not something a run does:
-``deploy/rbac.yaml`` creates the default one, and an override must already exist.
+``deploy/rbac.yaml`` creates the default one, applied by an administrator or by the first
+submit (:mod:`dokimi.k8s.installation`), and an override must already exist.
 """
 
 from __future__ import annotations

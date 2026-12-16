@@ -474,6 +474,8 @@ def test_the_acceptance_submitter_is_granted_nothing_beyond_its_namespace() -> N
         ("batch", "jobs"): {"create", "list", "delete"},
         ("", "pods"): {"get", "list"},
         ("", "pods/log"): {"get"},
+        # To check that the run's service account exists before submitting.
+        ("", "serviceaccounts"): {"get"},
     }
     assert documents[2]["roleRef"] == {
         "apiGroup": "rbac.authorization.k8s.io",
