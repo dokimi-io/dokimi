@@ -21,9 +21,17 @@ still change an interface, and its entry here says so.
   `4`, rather than a Job whose pod never starts. dokimi only installs `dokimi`.
 - `submit` and `preflight` now read the run's service account first, which takes `get` on
   ServiceAccounts in the run's namespace. Without it, they warn and submit as before.
+- **The `iperf2` image takes Alpine's newest `python3` 3.14 revision** rather than an exact
+  one, which Alpine drops when it ships the next. `iperf` stays pinned exactly, since its
+  output is what the exporter parses. A release's image is still fixed by its digest, and
+  its SBOM lists the packages it resolved.
 
 **Added**
 
+- **`diagnostics.json` says what a run found, added and left** in its new `footprint`: what
+  the cluster already ran and what earlier runs left behind, each marked as used or not,
+  everything the run created, and, written once cleanup is done, what it left. So a run that
+  kept its evidence lists exactly what it kept.
 - **Tab completion offers run ids, contexts and cluster names.** `attach`, `prometheus` and
   `cleanup` complete the runs they can act on, from the cluster and namespace the command line
   names and from `./results`; `--context` completes your kubeconfig's contexts, `--cluster` the

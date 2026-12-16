@@ -306,7 +306,7 @@ def test_the_image_is_submitted_exactly_as_resolved(manifests: list[dict[str, An
 
 def test_the_job_is_given_the_images_the_run_deploys(manifests: list[dict[str, Any]]) -> None:
     # Resolved on the submitter's side, whose environment the Job never sees.
-    env = {entry["name"]: entry["value"] for entry in _container(manifests)["env"]}
+    env = {entry["name"]: entry.get("value") for entry in _container(manifests)["env"]}
 
     assert env["DOKIMI_IPERF2_IMAGE"] == RUN_IMAGES["iperf2"].reference
     assert env["DOKIMI_IPERF2_IMAGE_SOURCE"] == "release-default"
@@ -314,9 +314,20 @@ def test_the_job_is_given_the_images_the_run_deploys(manifests: list[dict[str, A
 
 def test_the_job_is_given_the_clusters_name(manifests: list[dict[str, Any]]) -> None:
     # Given at submission, and the Job uses exactly that.
-    env = {entry["name"]: entry["value"] for entry in _container(manifests)["env"]}
+    env = {entry["name"]: entry.get("value") for entry in _container(manifests)["env"]}
 
     assert env["DOKIMI_CLUSTER"] == "test-cluster"
+
+
+def test_the_job_reads_its_run_id_from_the_owner(manifests: list[dict[str, Any]]) -> None:
+    # The owner ConfigMap already holds the run id; the Job references it, not a copy.
+    owner, *_ = manifests
+    (entry,) = [e for e in _container(manifests)["env"] if e["name"] == "DOKIMI_RUN_ID"]
+
+    assert "value" not in entry
+    reference = entry["valueFrom"]["configMapKeyRef"]
+    assert reference["name"] == owner["metadata"]["name"]
+    assert owner["data"][reference["key"]] == RUN_ID
 
 
 def test_a_service_account_is_only_set_when_asked_for(definition: TestDefinition) -> None:

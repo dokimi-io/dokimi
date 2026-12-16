@@ -14,7 +14,10 @@ the submitter with the other artifacts, and a summary in the Job's log.
 * every planned pair, consolidated across the matrix: its nodes, its pods, whether it is
   down, and a reference to the findings its test produced (its Robot output), so the
   report is one place to look without copying what has a source of truth elsewhere;
-* whether the run namespace and its Prometheus were still reachable.
+* whether the run namespace and its Prometheus were still reachable;
+* the run's footprint (:mod:`dokimi.diagnostics.footprint`): what it found in the cluster
+  before deploying anything, what it added, and, written a second time once phase 11 has
+  cleaned up, what it left.
 
 **What counts as an anomaly:** something no single test's error category was in flight
 to catch.
@@ -58,6 +61,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from dokimi.diagnostics.footprint import Footprint, owned_by
 from dokimi.execution.artifacts import RunArtifacts
 from dokimi.k8s.identity import COMPONENT_LABEL
 from dokimi.k8s.ownership import (
@@ -192,6 +196,8 @@ class Diagnostics:
     pairs: list[PairSnapshot] = field(default_factory=list)
     anomalies: list[Anomaly] = field(default_factory=list)
     complete: bool = False
+    #: What the run found, added and left; ``None`` for a run that didn't record one.
+    footprint: Footprint | None = None
 
     @property
     def retain(self) -> bool:
@@ -215,6 +221,7 @@ class Diagnostics:
             },
             "pairs": [asdict(pair) for pair in self.pairs],
             "pods": [asdict(pod) for pod in self.pods],
+            "footprint": None if self.footprint is None else self.footprint.to_document(),
         }
         return json.dumps(document, indent=2, default=str) + "\n"
 
@@ -246,6 +253,8 @@ class Diagnostics:
                 f"    {anomaly.kind} {anomaly.subject}: {anomaly.detail}"
                 for anomaly in self.anomalies
             ]
+        if self.footprint is not None:
+            lines += self.footprint.summary()
         return lines
 
 
@@ -285,13 +294,16 @@ def capture(
     list_nodes: Callable[[], Sequence[Manifest]],
     prometheus_ready: Callable[[], bool] | None = None,
     cluster: str = "",
+    footprint: Footprint | None = None,
     timeout: float = SNAPSHOT_TIMEOUT_SECONDS,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> Diagnostics:
     """Take the snapshot. Never raises, and returns within about *timeout* seconds.
 
     *started* are the pairs whose pods were deployed: only their pods are expected to
-    exist.
+    exist. *footprint* is what the run has recorded so far; the snapshot adds the run's
+    objects it lists that weren't recorded, such as the test pods the Robot processes
+    created, and the report holds a copy of it.
     """
     recorder = _Recorder(
         Diagnostics(
@@ -300,6 +312,7 @@ def capture(
             format_timestamp(now()),
             cluster=cluster,
             prometheus_deployed=prometheus_ready is not None,
+            footprint=copy.deepcopy(footprint),
         )
     )
     worker = threading.Thread(
@@ -313,6 +326,7 @@ def capture(
             "artifacts": artifacts,
             "list_nodes": list_nodes,
             "prometheus_ready": prometheus_ready,
+            "with_footprint": footprint is not None,
         },
         name="dokimi-diagnostics",
         daemon=True,
@@ -359,6 +373,7 @@ def _collect(
     artifacts: RunArtifacts,
     list_nodes: Callable[[], Sequence[Manifest]],
     prometheus_ready: Callable[[], bool] | None,
+    with_footprint: bool = False,
 ) -> None:
     """Each step on its own: one that fails is recorded, and the rest still run."""
     failed = False
@@ -445,7 +460,19 @@ def _collect(
     step("nodes", read_nodes)
     if prometheus_ready is not None:
         step("prometheus", lambda: check_prometheus(prometheus_ready))
+
+    def list_footprint() -> None:
+        listed = owned_by(resources, namespace, run_id)
+
+        def record(d: Diagnostics) -> None:
+            if d.footprint is not None:
+                d.footprint.add(listed)
+
+        recorder.commit(record)
+
     step("pairs", consolidate_pairs)
+    if with_footprint:
+        step("footprint", list_footprint)
     if not failed:
         recorder.commit(lambda d: setattr(d, "complete", True))
 
