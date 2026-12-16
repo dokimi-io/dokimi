@@ -224,13 +224,15 @@ def test_the_iperf2_package_is_pinned_to_an_exact_version() -> None:
     assert 'apk add --no-cache "iperf=${IPERF_VERSION}"' in _iperf2_instructions()
 
 
-def test_the_exporters_python_is_pinned_and_the_exporter_installed() -> None:
-    # The exporter ships in the tool's image, and runs on this Python only.
+def test_the_exporters_python_is_pinned_to_its_minor_and_the_exporter_installed() -> None:
+    # The exporter ships in the tool's image and uses Python's standard library only. Pinned
+    # to the minor version, not the revision: Alpine drops a revision when it ships the
+    # next, and an exact pin then breaks every build (#67).
     dockerfile = IPERF2_DOCKERFILE.read_text()
     instructions = _iperf2_instructions()
 
-    assert re.search(r"^ARG PYTHON_VERSION=\d+\.\d+\.\d+-r\d+$", dockerfile, re.M)
-    assert '"python3=${PYTHON_VERSION}"' in instructions
+    assert re.search(r"^ARG PYTHON_VERSION=\d+\.\d+$", dockerfile, re.M)
+    assert '"python3~${PYTHON_VERSION}"' in instructions
     assert (
         "COPY --chmod=0755 images/iperf2/dokimi_iperf2_exporter.py "
         "/usr/local/bin/dokimi-iperf2-exporter"
@@ -280,3 +282,16 @@ def test_each_iperf2_script_has_unix_line_endings(command: str) -> None:
 def test_each_image_is_labelled_with_the_project_license(dockerfile: pathlib.Path) -> None:
     assert (REPOSITORY_ROOT / "LICENSE").read_text().startswith("MIT License")
     assert 'org.opencontainers.image.licenses="MIT"' in dockerfile.read_text()
+
+
+def test_the_image_build_has_every_file_the_package_force_includes() -> None:
+    # The wheel copies deploy/rbac.yaml into the package. A build context without it fails
+    # the image's `uv sync`, and only the image build would notice.
+    import tomllib
+
+    wheel = tomllib.loads(PYPROJECT.read_text())["tool"]["hatch"]["build"]["targets"]["wheel"]
+    ignore = (REPOSITORY_ROOT / ".dockerignore").read_text().splitlines()
+
+    for source in wheel["force-include"]:
+        assert f"!{source}" in ignore, source
+        assert f"COPY {source} ./{source}" in _instructions(), source

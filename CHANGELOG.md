@@ -7,6 +7,24 @@ still change an interface, and its entry here says so.
 
 **Changed**
 
+- **A run's Job runs as the service account `dokimi` by default.** `--service-account` is no
+  longer needed in the documented setup. `DOKIMI_SERVICE_ACCOUNT` chooses another account for
+  an installation, and `--service-account` still chooses one for a single run; `submit
+  --dry-run` shows which one is used, and where that came from. This changes a default: a run
+  that passed no flag used to run as its namespace's `default` account.
+- **The first `submit` or `preflight` installs `deploy/rbac.yaml`** when the `dokimi` account
+  is missing from `dokimi-iperf2`, with your own credentials. It creates only what is missing
+  and changes nothing that is there. If your credentials may not create RBAC objects, it stops
+  before creating anything of the run, exits `4` (`cluster not ready (installation)`) and
+  names the file an administrator applies.
+- **A missing service account of your own is refused before anything is created,** with exit
+  `4`, rather than a Job whose pod never starts. dokimi only installs `dokimi`.
+- `submit` and `preflight` now read the run's service account first, which takes `get` on
+  ServiceAccounts in the run's namespace. Without it, they warn and submit as before.
+- **The `iperf2` image takes Alpine's newest `python3` 3.14 revision** rather than an exact
+  one, which Alpine drops when it ships the next. `iperf` stays pinned exactly, since its
+  output is what the exporter parses. A release's image is still fixed by its digest, and
+  its SBOM lists the packages it resolved.
 - **Test definitions are versioned: `apiVersion: dokimi.io/v1alpha2`, with everything to test
   under `spec`.** dokimi still reads 0.1's definitions, `dokimi.io/v1alpha1`, and runs them
   exactly as before; `dokimi convert --to yaml` prints one in the new version. A `.robot`

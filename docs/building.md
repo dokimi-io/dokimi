@@ -109,7 +109,13 @@ demand, rather than on every pull request, because seven clusters cost minutes t
 unrelated change gains nothing from. Its job summary states, on every run, that the
 environment validates orchestration and not measurement.
 
-Every action in all three workflows is pinned to a commit SHA, with its version in a trailing
+`.github/workflows/iperf2-pins.yml` builds the `iperf2` image weekly without a cache. `iperf`
+is pinned to its exact Alpine revision, and Alpine keeps only the newest one, so the pin stops
+resolving when Alpine ships the next. Every other build can still pass from a cached layer;
+this one opens an issue, or updates the open one, until the pin is moved. `python3` is pinned
+to its minor version only, so its revisions don't break the build.
+
+Every action in these workflows is pinned to a commit SHA, with its version in a trailing
 comment, such as `actions/checkout@11d5960a… # v4.4.0`. A tag can be moved to different code,
 and the release workflow runs with permission to push images and sign them.
 `tests/test_workflows.py` fails on any action that isn't pinned. To upgrade one, replace both
