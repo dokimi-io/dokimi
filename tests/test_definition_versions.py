@@ -194,6 +194,9 @@ def test_the_current_schemas_patterns_are_the_models() -> None:
     assert schema["$defs"]["key"]["pattern"] == QUALIFIED_NAME
     assert metadata["labels"]["additionalProperties"]["pattern"] == LABEL_VALUE
     assert metadata["annotations"]["additionalProperties"]["pattern"] == ANNOTATION_VALUE
+    parameters = test["parameters"]
+    assert parameters["propertyNames"]["pattern"] == model.PARAMETER_NAME.pattern
+    assert parameters["additionalProperties"]["pattern"] == model.PARAMETER_VALUE.pattern
 
 
 def _patterns(node: object, path: str = "") -> Iterator[tuple[str, str]]:

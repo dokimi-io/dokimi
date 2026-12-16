@@ -10,7 +10,7 @@ A definition is a Kubernetes-style object in the format's current version::
       annotations: {...}
     spec:
       placement: ...
-      test: ...
+      test: ...           # with the test type's own parameters, if any
       monitoring: ...
       validation: [...]
       results: ...
@@ -51,6 +51,7 @@ from dokimi.model import (
     TestType,
     Unit,
 )
+from dokimi.testtypes import check_parameters
 
 __all__ = ["parse_yaml", "parse_yaml_all", "render_yaml", "render_yaml_all"]
 
@@ -106,7 +107,7 @@ def _definition(document: dict[str, Any]) -> TestDefinition:
     results = spec.get("results") or {}
     criteria = spec["validation"]
 
-    return TestDefinition(
+    definition = TestDefinition(
         name=str(_require(metadata, "name", "metadata")),
         source_node=str(_require(placement, "source", "spec.placement")),
         target_node=str(_require(placement, "target", "spec.placement")),
@@ -123,7 +124,28 @@ def _definition(document: dict[str, Any]) -> TestDefinition:
         results_directory=str(results.get("directory") or DEFAULT_RESULTS_DIRECTORY),
         labels=dict(metadata.get("labels") or {}),
         annotations=dict(metadata.get("annotations") or {}),
+        parameters=_parameters(test.get("parameters") or {}),
     )
+    if definition.parameters:
+        try:
+            check_parameters(definition)
+        except ConfigError as error:
+            raise ConfigError(f"spec.test.parameters: {error}") from None
+    return definition
+
+
+def _parameters(written: dict[str, Any]) -> dict[str, str]:
+    """``spec.test.parameters`` as text, which is what a test type parses.
+
+    The schema allows a number too, so that ``warmup: 0`` needs no quotes; it is read as
+    the text it was written as.
+    """
+    parameters = {}
+    for name, value in written.items():
+        if isinstance(value, bool) or not isinstance(value, (str, int, float, Decimal)):
+            raise ConfigError(f"spec.test.parameters.{name} must be a string or a number")
+        parameters[str(name)] = str(value)
+    return parameters
 
 
 def render_yaml(definition: TestDefinition) -> str:
@@ -156,6 +178,7 @@ def render_yaml(definition: TestDefinition) -> str:
                 "protocol": definition.protocol.value,
                 "duration": str(definition.duration),
                 "targetBandwidth": str(definition.target_bandwidth),
+                **({"parameters": dict(definition.parameters)} if definition.parameters else {}),
             }
         },
         {"monitoring": {"mode": definition.monitoring_mode.value}},

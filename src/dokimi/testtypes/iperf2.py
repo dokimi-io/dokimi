@@ -134,7 +134,7 @@ def _parse_warmup(text: str) -> Duration:
     try:
         return Duration.parse(text)
     except ConfigError as error:
-        raise ConfigError(f"warmup: {error}. Use '0s' to disable the warm-up pass") from None
+        raise ConfigError(f"{error}. Use '0s' to disable the warm-up pass") from None
 
 
 _SCHEMA = ParameterSchema(

@@ -94,14 +94,16 @@ class DokimiLibrary:
 
     def get_keyword_arguments(self, name: str) -> list[str]:
         if name == RUN_NETWORK_TEST:
-            return list(_RUN_NETWORK_TEST_ARGUMENTS)
+            # The test type's own parameters, &{TEST_PARAMETERS}, come as named arguments.
+            return [*_RUN_NETWORK_TEST_ARGUMENTS, "**parameters"]
         return ["comparison", "value", "*unit"]
 
     def get_keyword_documentation(self, name: str) -> str:
         if name == RUN_NETWORK_TEST:
             return (
                 "Deploys the pair, waits until both pods are Ready, starts the test and waits "
-                "for it to finish. The arguments come from the suite's variables."
+                "for it to finish. The arguments come from the suite's variables, and "
+                "the test type's own parameters from ``&{TEST_PARAMETERS}``."
             )
         return (
             f"Pass criterion: ``{name} <comparison> <value> <unit>``, checked against what "
@@ -111,16 +113,18 @@ class DokimiLibrary:
 
     def run_keyword(self, name: str, args: list[Any], kwargs: dict[str, Any]) -> None:
         if name == RUN_NETWORK_TEST:
-            self._run_network_test(_named(args, kwargs))
+            named, parameters = _named(args, kwargs)
+            self._run_network_test(named, parameters)
             return
         self._criterion(name, [str(argument) for argument in args])
 
-    def _run_network_test(self, named: dict[str, str]) -> None:
+    def _run_network_test(self, named: dict[str, str], parameters: dict[str, str]) -> None:
         context = execution.RunContext.from_environment()
         logger.info(
             f"{context.test_id}: {named['type']} over {named['protocol']}, "
             f"{named['source']} -> {named['target']}, {named['bandwidth']} for "
             f"{named['duration']}"
+            + "".join(f", {name}={value}" for name, value in parameters.items())
         )
         try:
             # Through the module, not a name bound at import: the library's own tests
@@ -133,6 +137,7 @@ class DokimiLibrary:
                 target=named["target"],
                 bandwidth=named["bandwidth"],
                 duration=named["duration"],
+                parameters=parameters,
             )
         except Exception as error:
             # Nothing was validly measured, whatever the reason: an error, not a finding.
@@ -213,11 +218,15 @@ def _output_directory() -> Path | None:
     return Path(str(output_file)).parent
 
 
-def _named(args: list[Any], kwargs: dict[str, Any]) -> dict[str, str]:
-    """``Run Network Test``'s arguments by name, however the suite passed them."""
+def _named(args: list[Any], kwargs: dict[str, Any]) -> tuple[dict[str, str], dict[str, str]]:
+    """``Run Network Test``'s arguments by name, however the suite passed them, and the
+    test type's parameters: every other named argument."""
     named = dict(zip(_RUN_NETWORK_TEST_ARGUMENTS, (str(arg) for arg in args), strict=False))
-    named.update({key: str(value) for key, value in kwargs.items()})
+    parameters: dict[str, str] = {}
+    for key, value in kwargs.items():
+        target = named if key in _RUN_NETWORK_TEST_ARGUMENTS else parameters
+        target[key] = str(value)
     missing = [name for name in _RUN_NETWORK_TEST_ARGUMENTS if name not in named]
     if missing:
         raise ValueError(f"{RUN_NETWORK_TEST} is missing {', '.join(missing)}")
-    return named
+    return named, parameters

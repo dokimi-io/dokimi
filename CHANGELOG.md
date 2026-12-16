@@ -37,6 +37,14 @@ still change an interface, and its entry here says so.
 
 **Added**
 
+- **A test type's own parameters in the definition, under `spec.test.parameters`:**
+  `iperf2`'s warm-up pass, `warmup: 5s`, or `warmup: 0s` to disable it. In a `.robot` suite
+  they are `&{TEST_PARAMETERS}    warmup=5s`, passed to `Run Network Test`, in a suite that
+  says `Metadata    apiVersion    dokimi.io/v1alpha2`, as labels need it too. A parameter the
+  test type doesn't accept, or a value it refuses, is a configuration error naming the test
+  type. The result files' new `parameters` column records what each test ran with, defaults
+  included, and the Job's deadline counts the warm-up the test runs.
+
 - **`metadata.labels` and `metadata.annotations`,** in YAML and, as `Metadata    label:<key>`
   and `Metadata    annotation:<key>`, in Robot. They change nothing a run does, and are kept
   with its results: in `tests.csv` and `tests.jsonl`, as two new last columns, and in

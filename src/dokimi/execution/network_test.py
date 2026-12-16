@@ -32,7 +32,7 @@ from dokimi.k8s.resources import KubernetesResources, ResourceClient
 from dokimi.measurement import Measurement, fetch_metrics, measure
 from dokimi.model import ConfigError, Duration, TestType
 from dokimi.run_identity import RunId
-from dokimi.testtypes import plugin_for
+from dokimi.testtypes import plugin_for, refuse_fields_as_parameters
 from dokimi.testtypes.interface import DeployedWorkload, Placement, Role, TestTypePlugin
 from dokimi.testtypes.lifecycle import deploy, start_when_ready, wait_for_completion
 
@@ -95,6 +95,7 @@ def run_network_test(
     target: str,
     bandwidth: str,
     duration: str,
+    parameters: Mapping[str, str] | None = None,
     cluster: ResourceClient | None = None,
     plugin: TestTypePlugin | None = None,
     clock: Callable[[], float] = time.monotonic,
@@ -103,8 +104,9 @@ def run_network_test(
 ) -> NetworkTestResult:
     """Deploy one pair, pass its readiness gate, start it, wait for it, and read its result.
 
-    *cluster*, *plugin* and *read_metrics* are the real ones unless given, which only
-    tests do.
+    *parameters* are the test type's own, ``spec.test.parameters``; one not given takes
+    the test type's default. *cluster*, *plugin* and *read_metrics* are the real ones
+    unless given, which only tests do.
 
     Raises:
         ConfigError: on a parameter the test type does not accept.
@@ -135,9 +137,10 @@ def run_network_test(
         # Fail closed: without completion() nothing can tell a test that measured from one
         # that measured nothing. The test-type interface gains it before a second test type.
         raise TypeError(f"the {kind.value} plugin cannot report how its test finished")
-    params = plugin.parameter_schema().validate(
-        {"protocol": protocol, "targetBandwidth": bandwidth, "duration": duration}
-    )
+    fields = {"protocol": protocol, "targetBandwidth": bandwidth, "duration": duration}
+    extra = dict(parameters or {})
+    refuse_fields_as_parameters(kind.value, extra)
+    params = plugin.parameter_schema().validate({**extra, **fields})
     spec = plugin.workload(
         params,
         Placement(
