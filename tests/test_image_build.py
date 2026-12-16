@@ -224,13 +224,15 @@ def test_the_iperf2_package_is_pinned_to_an_exact_version() -> None:
     assert 'apk add --no-cache "iperf=${IPERF_VERSION}"' in _iperf2_instructions()
 
 
-def test_the_exporters_python_is_pinned_and_the_exporter_installed() -> None:
-    # The exporter ships in the tool's image, and runs on this Python only.
+def test_the_exporters_python_is_pinned_to_its_minor_and_the_exporter_installed() -> None:
+    # The exporter ships in the tool's image and uses Python's standard library only. Pinned
+    # to the minor version, not the revision: Alpine drops a revision when it ships the
+    # next, and an exact pin then breaks every build (#67).
     dockerfile = IPERF2_DOCKERFILE.read_text()
     instructions = _iperf2_instructions()
 
-    assert re.search(r"^ARG PYTHON_VERSION=\d+\.\d+\.\d+-r\d+$", dockerfile, re.M)
-    assert '"python3=${PYTHON_VERSION}"' in instructions
+    assert re.search(r"^ARG PYTHON_VERSION=\d+\.\d+$", dockerfile, re.M)
+    assert '"python3~${PYTHON_VERSION}"' in instructions
     assert (
         "COPY --chmod=0755 images/iperf2/dokimi_iperf2_exporter.py "
         "/usr/local/bin/dokimi-iperf2-exporter"
