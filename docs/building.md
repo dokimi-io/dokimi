@@ -93,7 +93,7 @@ it looks for still exists.
 
 ## CI
 
-`.github/workflows/ci.yml`, on every pull request and every push to `main`:
+`.github/workflows/ci.yml`, on every pull request and every push to `main` or `dev`:
 
 | Job | What it proves |
 | --- | --- |
@@ -108,6 +108,13 @@ time to prove teardown leaves nothing behind. It runs when `test-env/` changes, 
 demand, rather than on every pull request, because seven clusters cost minutes that an
 unrelated change gains nothing from. Its job summary states, on every run, that the
 environment validates orchestration and not measurement.
+
+A scheduled workflow covers both `main`, the current release, and `dev`, the next one. GitHub
+starts a schedule on the default branch only, which is `main`. So the scheduled run on `main`
+has one more job, which starts the same workflow on `dev` with `gh workflow run --ref dev`:
+that run uses `dev`'s version of the workflow, against `dev`'s code. For the schedule to fire,
+the workflow file has to be on `main`, so a change to a scheduled workflow is cherry-picked
+there, and a new scheduled workflow only runs once it is on `main`.
 
 Every action in all three workflows is pinned to a commit SHA, with its version in a trailing
 comment, such as `actions/checkout@11d5960a… # v4.4.0`. A tag can be moved to different code,
