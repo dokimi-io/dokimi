@@ -9,6 +9,7 @@ And YAML's own looseness is closed: a key written twice is an error, and a date 
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -193,6 +194,41 @@ def test_the_current_schemas_patterns_are_the_models() -> None:
     assert schema["$defs"]["key"]["pattern"] == QUALIFIED_NAME
     assert metadata["labels"]["additionalProperties"]["pattern"] == LABEL_VALUE
     assert metadata["annotations"]["additionalProperties"]["pattern"] == ANNOTATION_VALUE
+
+
+def _patterns(node: object, path: str = "") -> Iterator[tuple[str, str]]:
+    """Every regular expression in a schema, with where it is: ``pattern`` values and
+    ``patternProperties`` keys."""
+    if isinstance(node, list):
+        for index, item in enumerate(node):
+            yield from _patterns(item, f"{path}[{index}]")
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            if key == "pattern" and isinstance(value, str):
+                yield path, value
+            elif key == "patternProperties" and isinstance(value, dict):
+                yield from ((f"{path}/patternProperties", pattern) for pattern in value)
+                yield from _patterns(value, f"{path}/{key}")
+            else:
+                yield from _patterns(value, f"{path}/{key}")
+
+
+@pytest.mark.parametrize("version", versions.SUPPORTED)
+def test_every_pattern_in_the_schemas_compiles_as_editors_compile_it(version: str) -> None:
+    # Editors and most validators outside Python (yaml-language-server, ajv) compile a
+    # schema's patterns as ECMA-262 regular expressions with the `u` flag. Python accepts
+    # more: `(?P<name>…)` groups, and escaping a character like `"` in a class. Such a
+    # pattern stops the schema loading in an editor, or is skipped there without a word.
+    import regress
+
+    refused = []
+    for path, pattern in _patterns(versions.schema(version)):
+        try:
+            regress.Regex(pattern, "u")
+        except regress.RegressError as exc:
+            refused.append(f"{path}: {pattern!r}: {exc}")
+
+    assert refused == []
 
 
 @pytest.mark.parametrize("path", sorted(EXAMPLES.rglob("*.yaml")), ids=lambda path: path.name)

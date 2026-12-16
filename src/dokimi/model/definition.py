@@ -90,7 +90,10 @@ class Protocol(enum.Enum):
         )
 
 
-_DURATION = re.compile(r"^(?P<value>\d+(?:\.\d+)?)(?P<suffix>ms|s|m|h)$")
+# The published JSON Schema carries this pattern and _BANDWIDTH's as they are, and editors
+# compile them as ECMA-262 regular expressions, which have no `(?P<name>...)`: so the groups
+# are numbered, 1 the value and 2 the suffix.
+_DURATION = re.compile(r"^(\d+(?:\.\d+)?)(ms|s|m|h)$")
 _DURATION_SECONDS: dict[str, Decimal] = {
     "ms": Decimal("0.001"),
     "s": Decimal(1),
@@ -114,19 +117,19 @@ class Duration:
                 "'ms', 's', 'm' or 'h', for example '30s'"
             )
         try:
-            value = Decimal(match.group("value"))
+            value = Decimal(match.group(1))
         except InvalidOperation as exc:  # pragma: no cover - regex already constrains it
             raise ConfigError(f"malformed duration {text!r}") from exc
         if value <= 0:
             raise ConfigError(f"duration must be greater than zero, got {text!r}")
-        return cls(seconds=value * _DURATION_SECONDS[match.group("suffix")])
+        return cls(seconds=value * _DURATION_SECONDS[match.group(2)])
 
     def __str__(self) -> str:
         """Canonical spelling, always in seconds."""
         return f"{_plain(self.seconds)}s"
 
 
-_BANDWIDTH = re.compile(r"^(?P<value>\d+(?:\.\d+)?)(?P<suffix>[KMG]?)$")
+_BANDWIDTH = re.compile(r"^(\d+(?:\.\d+)?)([KMG]?)$")
 _BANDWIDTH_BITS: dict[str, Decimal] = {
     "": Decimal(1),
     "K": Decimal(10) ** 3,
@@ -153,10 +156,10 @@ class Bandwidth:
                 f"malformed bandwidth {text!r}. Expected a number with an optional "
                 "'K', 'M' or 'G' suffix, for example '1G'"
             )
-        value = Decimal(match.group("value"))
+        value = Decimal(match.group(1))
         if value <= 0:
             raise ConfigError(f"bandwidth must be greater than zero, got {text!r}")
-        return cls(bits_per_second=value * _BANDWIDTH_BITS[match.group("suffix")])
+        return cls(bits_per_second=value * _BANDWIDTH_BITS[match.group(2)])
 
     def __str__(self) -> str:
         """Canonical spelling, using the largest decimal prefix that stays exact."""

@@ -45,6 +45,7 @@ dokimi = "dokimi.cli.main:main"
 dev = [
     "mypy>=1.11",
     "pytest>=8.0",
+    "regress>=2026.9",
     "ruff>=0.6",
     "types-jsonschema>=4.26",
     "types-pyyaml>=6",

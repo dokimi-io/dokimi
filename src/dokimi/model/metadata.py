@@ -48,7 +48,10 @@ QUALIFIED_NAME = rf"^({_DNS_SUBDOMAIN}/)?{_NAME}$"
 #: A label's value.
 LABEL_VALUE = rf"^({_NAME})?$"
 
-_ANNOTATION_PUNCTUATION = r"\-_.:/()+,=?&@!*;'\"<>\[\]~%"
+#: Escaped only where a character class needs it: editors compile this as an ECMA-262
+#: regular expression with the `u` flag, where escaping anything else, `"` included, is
+#: a syntax error.
+_ANNOTATION_PUNCTUATION = r"""\-_.:/()+,=?&@!*;'"<>\[\]~%"""
 #: An annotation's value: no space at either end, and never two in a row.
 ANNOTATION_VALUE = (
     rf"^(?!.*  )([A-Za-z0-9]([A-Za-z0-9 {_ANNOTATION_PUNCTUATION}]*"
