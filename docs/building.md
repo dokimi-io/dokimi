@@ -93,7 +93,7 @@ it looks for still exists.
 
 ## CI
 
-`.github/workflows/ci.yml`, on every pull request and every push to `main`:
+`.github/workflows/ci.yml`, on every pull request and every push to `main` or `dev`:
 
 | Job | What it proves |
 | --- | --- |
@@ -112,8 +112,15 @@ environment validates orchestration and not measurement.
 `.github/workflows/iperf2-pins.yml` builds the `iperf2` image weekly without a cache. `iperf`
 is pinned to its exact Alpine revision, and Alpine keeps only the newest one, so the pin stops
 resolving when Alpine ships the next. Every other build can still pass from a cached layer;
-this one opens an issue, or updates the open one, until the pin is moved. `python3` is pinned
-to its minor version only, so its revisions don't break the build.
+this one opens an issue for its branch, or updates the open one, until the pin is moved.
+`python3` is pinned to its minor version only, so its revisions don't break the build.
+
+The weekly runs of `test-env.yml` and `iperf2-pins.yml` cover both `main`, the current release,
+and `dev`, the next one. GitHub starts a schedule on the default branch only, which is `main`.
+So each scheduled run on `main` has one more job, which starts the same workflow on `dev` with
+`gh workflow run --ref dev`: that run uses `dev`'s version of the workflow, against `dev`'s code.
+For the schedule to fire, the workflow file has to be on `main`, so a change to a scheduled
+workflow is cherry-picked there, and a new scheduled workflow only runs once it is on `main`.
 
 Every action in these workflows is pinned to a commit SHA, with its version in a trailing
 comment, such as `actions/checkout@11d5960a… # v4.4.0`. A tag can be moved to different code,

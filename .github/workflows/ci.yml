@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev] # main is the current release, dev the next one
   pull_request:
 
 permissions:

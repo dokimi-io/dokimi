@@ -6,7 +6,8 @@
 #
 # Not on every pull request: seven clusters cost minutes that a change outside test-env/
 # gains nothing from. It runs when the environment changes, weekly to catch drift in what
-# the pinned versions pull, and on demand.
+# the pinned versions pull, and on demand. The weekly run covers both main, the current
+# release, and dev, the next one: see the `dev` job at the end.
 #
 # The acceptance run (M1-17) runs on the default profile only, after its check: real runs
 # submitted through the CLI, with dokimi's own images built from this commit. The other
@@ -18,7 +19,7 @@ on:
   pull_request:
     paths: ["test-env/**", ".github/workflows/test-env.yml"]
   push:
-    branches: [main]
+    branches: [main, dev]
     paths: ["test-env/**", ".github/workflows/test-env.yml"]
   schedule:
     - cron: "17 4 * * 1" # Mondays, 04:17 UTC
@@ -115,3 +116,21 @@ jobs:
             lsmod | grep -E '^(br_netfilter|overlay|vxlan)' || true
             test-env/test-env.sh down
           fi
+
+  # GitHub starts a scheduled run on the default branch only, which is main. dev gets the
+  # same weekly run: this job starts this workflow on dev, where it runs dev's own version
+  # of it against dev's code. That run is a workflow_dispatch, so it doesn't start another.
+  # This file has to be on main for the schedule to fire, so a change to it is
+  # cherry-picked there.
+  dev:
+    name: Start the weekly run on dev
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write # start this workflow on dev
+    steps:
+      - name: Start this workflow on dev
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run test-env.yml --repo "$GITHUB_REPOSITORY" --ref dev

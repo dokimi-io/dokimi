@@ -7,7 +7,9 @@
 #
 # Weekly, so the break shows on this schedule and not in a contributor's pull request or
 # on release day. A failed build opens an issue, or updates the open one, with the end of
-# the build's log; the job itself stays green, as the issue is the signal.
+# the build's log; the job itself stays green, as the issue is the signal. The weekly run
+# covers both main, the current release, and dev, the next one, each with an issue of its
+# own: see the `dev` job at the end.
 
 name: iperf2 pins
 
@@ -51,11 +53,12 @@ jobs:
         if: steps.build.outputs.built == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          title="The iperf2 image no longer builds from its pins"
+          title="The iperf2 image no longer builds from its pins on $BRANCH"
           {
-            echo "The weekly build of \`images/iperf2/Dockerfile\` without a cache failed on $(date -u +%Y-%m-%d) ([run]($RUN))."
+            echo "The weekly build of \`images/iperf2/Dockerfile\` on \`$BRANCH\` without a cache failed on $(date -u +%Y-%m-%d) ([run]($RUN))."
             echo
             echo "Most likely Alpine replaced the pinned \`iperf\` revision. Check what it offers now, and whether the exporter's tests still pass with it, before moving the pin. The end of the build's log:"
             echo
@@ -74,3 +77,21 @@ jobs:
             gh issue create --title "$title" --body-file "$RUNNER_TEMP/body.md"
             echo "Opened an issue: $title." >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  # GitHub starts a scheduled run on the default branch only, which is main. dev gets the
+  # same weekly build: this job starts this workflow on dev, where it runs dev's own version
+  # of it against dev's Dockerfile. That run is a workflow_dispatch, so it doesn't start
+  # another. This file has to be on main for the schedule to fire, so a change to it is
+  # cherry-picked there.
+  dev:
+    name: Start the weekly build on dev
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write # start this workflow on dev
+    steps:
+      - name: Start this workflow on dev
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run iperf2-pins.yml --repo "$GITHUB_REPOSITORY" --ref dev
