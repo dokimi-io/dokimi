@@ -112,7 +112,7 @@ environment validates orchestration and not measurement.
 `.github/workflows/iperf2-pins.yml` builds the `iperf2` image weekly without a cache. `iperf`
 is pinned to its exact Alpine revision, and Alpine keeps only the newest one, so the pin stops
 resolving when Alpine ships the next. Every other build can still pass from a cached layer;
-this one opens an issue, or updates the open one, until the pin is moved, one for each branch.
+this one opens an issue for its branch, or updates the open one, until the pin is moved.
 `python3` is pinned to its minor version only, so its revisions don't break the build.
 
 The weekly runs of `test-env.yml` and `iperf2-pins.yml` cover both `main`, the current release,
