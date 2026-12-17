@@ -8,7 +8,7 @@ Job, and you never install that — the CLI submits it.
 | | |
 | --- | --- |
 | Python | **3.14 or newer** |
-| Kubernetes | **1.35 or newer**, with credentials that can create Jobs and ConfigMaps in the run's namespace — and, once, an administrator to apply `deploy/rbac.yaml`, which creates that namespace and the `dokimi` lock namespace |
+| Kubernetes | **1.35 or newer**, with credentials that can create Jobs and ConfigMaps in the run's namespace — and, once, `deploy/rbac.yaml`, which creates that namespace, the `dokimi` lock namespace and the run's service account. The first submit applies it if it is missing and your credentials may; otherwise an administrator applies it |
 | A container registry | only if your cluster cannot reach `ghcr.io` |
 
 Robot Framework is **not** required to install or run the CLI. It is a runtime dependency
@@ -165,13 +165,13 @@ installation, as in `export DOKIMI_CLUSTER=lab-fra-1` next to the credentials a 
 with. See [Naming the cluster](usage.md#naming-the-cluster).
 
 Submitting needs only namespaced permissions in the run's namespace: **a run never creates
-a namespace**. An administrator creates the namespaces once, and after that
-nobody needs the cluster-wide right to create one. Submitting to a namespace that does not
-exist fails with a message saying so. What each command needs in that namespace:
+a namespace**. The namespaces are created once, when `deploy/rbac.yaml` is applied, and after
+that nobody needs the cluster-wide right to create one. Submitting to a namespace that does
+not exist fails with a message saying so. What each command needs in that namespace:
 
 | Command | Needs |
 | --- | --- |
-| `submit`, `preflight` | `create` on Jobs and ConfigMaps; `get` on Pods and their `log`, and `list` on Jobs and Pods, to follow the run; and, once the reports are fetched, `get` and `delete` on ConfigMaps and `list` and `delete` on Jobs, to remove the run |
+| `submit`, `preflight` | `get` on ServiceAccounts, to check that the run's exists; `create` on Jobs and ConfigMaps; `get` on Pods and their `log`, and `list` on Jobs and Pods, to follow the run; and, once the reports are fetched, `get` and `delete` on ConfigMaps and `list` and `delete` on Jobs, to remove the run |
 | `attach` | the same, without `create`; `get` on ConfigMaps also finds the run's `results.directory` |
 | `cleanup` | `get` on ConfigMaps, and `list` and `delete` on ConfigMaps, Pods, Services, ServiceAccounts, Jobs, Deployments, DaemonSets and StatefulSets |
 | `prometheus` | `list` on Deployments and Pods and `get` on ConfigMaps, to find the run's Prometheus, and `create` on `pods/portforward`, to reach it |
@@ -179,9 +179,12 @@ exist fails with a message saying so. What each command needs in that namespace:
 A missing `delete` after a fetch is only a warning: the cluster removes the Job an hour
 after the run ended, and `dokimi cleanup` removes the rest.
 
+Without `get` on ServiceAccounts, `submit` can't check the account and says so, then submits
+anyway.
+
 The Job a run submits authenticates as a service account of its own, not as you. Its
-grant is cluster-wide in two places, which is why an administrator applies it once per
-cluster:
+grant is cluster-wide in two places, which is why it is applied once per cluster, with
+rights to create RBAC objects:
 
 - it reads the cluster's **nodes** to plan (phase 3);
 - it **lists ConfigMaps in every namespace** to check that no other run is active, and
@@ -191,14 +194,17 @@ cluster:
   a time per cluster.
 
 `deploy/rbac.yaml` creates both namespaces (`dokimi-iperf2` for the runs, `dokimi` for the
-run-start lock), the service account, and exactly those grants, each commented with the
-phase that needs it:
+run-start lock), the `dokimi` service account, and exactly those grants, each commented with
+the phase that needs it. **The first `submit` applies it** when the account is missing and
+your credentials may create RBAC objects, as a cluster administrator's can. Otherwise an
+administrator applies it once, from the release you use:
 
 ```console
-$ kubectl apply -f deploy/rbac.yaml
+$ kubectl apply -f https://raw.githubusercontent.com/dokimi-io/dokimi/v0.1.0/deploy/rbac.yaml
 ```
 
-Runs then pass `--service-account dokimi`. See
+Runs use the `dokimi` account with no flag. `DOKIMI_SERVICE_ACCOUNT` chooses another one
+for an installation, and `--service-account` for one run. See
 [before the first run](usage.md#before-the-first-run).
 
 There is deliberately no configuration file of our own in that chain. The

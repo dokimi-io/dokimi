@@ -182,7 +182,6 @@ the job summary, where a reader of a green run will see it.
 ```console
 $ test-env/test-env.sh up kind-kindnet
 $ out=$(test-env/test-env.sh images) && eval "$out"  # build, load, set both images and DOKIMI_CLUSTER
-$ kubectl apply -f deploy/rbac.yaml
 $ test-env/test-env.sh nodes
 dokimi-worker
 dokimi-worker2
@@ -194,8 +193,11 @@ Put two of those names in the definition's `placement`, then submit:
 ```console
 $ export KUBECONFIG=.test-env/kubeconfig
 $ uv run dokimi submit test.yaml --dry-run --kubeconfig .test-env/kubeconfig
-$ uv run dokimi submit test.yaml --service-account dokimi
+$ uv run dokimi submit test.yaml
 ```
+
+The first submit installs `deploy/rbac.yaml`, the namespaces and the run's service account,
+since this cluster's kubeconfig is an administrator's.
 
 The worker names differ by tool: kind calls them `dokimi-worker`, `-worker2` and
 `-worker3`, and k3d calls them `k3d-dokimi-agent-0` to `-agent-2`. `nodes` prints
@@ -210,7 +212,6 @@ and what it leaves in the cluster:
 ```console
 $ test-env/test-env.sh up kind-kindnet
 $ out=$(test-env/test-env.sh images) && eval "$out"
-$ kubectl apply -f deploy/rbac.yaml
 $ export KUBECONFIG=.test-env/kubeconfig
 $ uv run python test-env/acceptance.py                # every scenario
 $ uv run python test-env/acceptance.py happy-path     # or some of them

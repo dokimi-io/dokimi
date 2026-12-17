@@ -154,13 +154,31 @@ Six things to know about a run:
 
 The run's Job reads the cluster's nodes to plan and checks, across every namespace, that
 no other run is active. Both are cluster-wide, so the namespace's default service account
-cannot. Grant it once per cluster:
+cannot. `deploy/rbac.yaml` grants them, once per cluster, and the **first submit applies it
+for you** if it is missing:
 
 ```console
-$ kubectl apply -f deploy/rbac.yaml
+$ dokimi submit test.yaml
+service account dokimi was missing, so dokimi installed itself in this cluster (deploy/rbac.yaml): created Namespace/dokimi-iperf2, Namespace/dokimi, ServiceAccount/dokimi, ...
+submitted run 20260924-200229-ca532a to namespace dokimi-iperf2
 ```
 
-That creates the `dokimi-iperf2` namespace for runs, the `dokimi` namespace for the
+Installing takes the right to create namespaces and RBAC objects, which a cluster
+administrator has. If your credentials may not, `submit` stops before creating anything
+of the run, exits 4, and says so; an administrator then applies the file once, from the
+release you use:
+
+```console
+$ kubectl apply -f https://raw.githubusercontent.com/dokimi-io/dokimi/v0.1.0/deploy/rbac.yaml
+```
+
+Before each submit, dokimi checks that the run's service account exists in the run's
+namespace. Only when it is missing, and it is the default account in the default namespace,
+does dokimi apply the file. It creates what is missing and leaves what is there as it is, so
+an installation you adapted is never changed. If your credentials may not even read service
+accounts, the check is skipped with a warning, and the run is submitted as before.
+
+The file creates the `dokimi-iperf2` namespace for runs, the `dokimi` namespace for the
 run-start lock, a `dokimi` service account, and its grants: `get` and `list` on nodes,
 `list` on ConfigMaps cluster-wide, the run-start lease in `dokimi`, and in
 `dokimi-iperf2` `get` and `update` on ConfigMaps, `get` on Jobs, `create` on ConfigMaps,
@@ -168,20 +186,31 @@ Services and Deployments for the run's managed Prometheus, `create`, `get`, `lis
 on DaemonSets for the node-exporter a run deploys when the cluster has none and removes when it
 ends, and `create`, `get`, `list` and `delete` on Pods: each pair's client and server, removed
 again when the run ends. It also creates the `dokimi-prometheus` service account that Prometheus
-runs as, which can read pods, services and endpoint slices for discovery. Then submit with that
-service account:
+runs as, which can read pods, services and endpoint slices for discovery.
 
-```console
-$ dokimi submit test.yaml --service-account dokimi
-```
+### The run's service account
 
-Without it, the run gets as far as phase 3 and stops with the fix spelled out:
+A run's Job runs as `dokimi`, the account the file creates, unless you choose another:
+
+| Level | How | Example |
+| --- | --- | --- |
+| One run | `--service-account` | `dokimi submit test.yaml --service-account runner` |
+| One installation | `DOKIMI_SERVICE_ACCOUNT` | `export DOKIMI_SERVICE_ACCOUNT=runner` |
+| Default | nothing | `dokimi` |
+
+The flag wins over the variable, and the variable over the default. `submit --dry-run` shows
+which one was used: `Service account  dokimi (default)`. An account of your own must exist
+in the run's namespace, with the grants `dokimi` has; if it doesn't, `submit` stops before
+creating anything and exits 4. dokimi only ever installs `dokimi`.
+
+An account without the cluster-wide grants gets as far as phase 3 and stops with the fix
+spelled out:
 
 ```
 dokimi: listing nodes was refused. Planning resolves the definition's nodes
 against the cluster, which needs `get` and `list` on nodes — a cluster-wide permission.
-deploy/rbac.yaml grants exactly that; apply it, then submit with --service-account
-dokimi.
+The service account dokimi, which deploy/rbac.yaml creates, has exactly that; runs use
+it unless --service-account or DOKIMI_SERVICE_ACCOUNT names another one.
 ```
 
 The grant widens as later phases land, one commented rule per phase.
@@ -207,9 +236,10 @@ checks the first and warns about the last; node metrics explain a result and nev
 one, so a run continues without them.
 
 The service account exists only in `dokimi-iperf2`, the namespace
-`deploy/rbac.yaml` creates. A run never creates a namespace, so one submitted with
-`--namespace` somewhere else needs that namespace to exist already, and will not find the
-service account there. For another namespace, copy the file, change the namespace in the
+`deploy/rbac.yaml` creates, and that is the only namespace dokimi installs on first use. A
+run submitted with `--namespace` somewhere else needs that namespace and a service account
+in it to exist already; without one, `submit` stops before creating anything. For another
+namespace, copy the file, change the namespace in the
 run `Namespace`, the `ServiceAccount`, the namespaced `Role` and every binding's subject,
 and apply that copy. Leave the `dokimi` lock namespace as it is: there is one lock per
 cluster.
@@ -332,7 +362,7 @@ own exit code.
 | `--cluster` | the cluster's name, which labels every result; required, see [Naming the cluster](#naming-the-cluster) |
 | `--image <component>=<reference>` | choose an image for this run, repeatable: `orchestrator`, the Job's own, or `iperf2` |
 | `--orchestrator-image` | the earlier name of `--image orchestrator=` |
-| `--service-account` | run the Job as a specific service account |
+| `--service-account` | run the Job as this service account instead of `$DOKIMI_SERVICE_ACCOUNT` or `dokimi`; see [The run's service account](#the-runs-service-account) |
 | `--retain` | when the run keeps its test pods and record for inspection: `on-failure` (the default), `always` or `never`; see [Cleaning up](#cleaning-up) |
 | `--kubeconfig`, `--context` | pick cluster credentials |
 
@@ -353,13 +383,14 @@ Planned matrix (1 test, sequential; nodes not checked)
 
 Nodes were not checked against a cluster. A dry run contacts nothing unless given --kubeconfig or --context, and then only to read.
 
-Run id     20260924-200229-ca532a
-Namespace  dokimi-iperf2
-Cluster    lab-fra-1
+Run id           20260924-200229-ca532a
+Namespace        dokimi-iperf2
+Cluster          lab-fra-1
+Service account  dokimi (default)
 Images
   iperf2        ghcr.io/dokimi-io/iperf2@sha256:... (release-default)
   orchestrator  ghcr.io/dokimi-io/orchestrator@sha256:... (release-default)
-Deadline   930s
+Deadline         930s
 
 dry run: nothing was created.
 The owner uid is empty above because the API server assigns it; submission fills it in before creating anything that references it.
@@ -424,7 +455,7 @@ outright has the same effect.
 ## preflight
 
 ```console
-$ dokimi preflight test.yaml --service-account dokimi
+$ dokimi preflight test.yaml
 ```
 
 Checks that the cluster can run the definition's tests, and runs none of them. It submits
@@ -447,6 +478,10 @@ Phase 4 runs these checks in this order, in every run, and stops at the first th
 | `image_pull` | a pod of the first pair was placed, and could not get its image | the image reference, the registry, the pull credentials |
 | `connectivity` | the Job could not reach the client pod, or no traffic from the client reached the server | NetworkPolicies, the CNI, an IPv4 pod network |
 | `dns` | the pod network works, and `kubernetes.default.svc` did not resolve inside the client pod | the cluster's DNS |
+
+One check comes before all of these, on your side, before the run is created:
+`installation`, the run's service account is missing and could not be installed. See
+[Before the first run](#before-the-first-run).
 
 The scheduling, image and network checks reuse the run's first pair: its two pods, on its
 two nodes, from its image. The only difference is the client's start: instead of
@@ -799,7 +834,7 @@ implementation detail.
 | `1` | run completed, at least one test failed a criterion |
 | `2` | at least one test could not be validly measured, or a post-run anomaly |
 | `3` | invalid request — a bad definition, run id or flag — detected before anything was created |
-| `4` | run-level preflight failure: another run being active (`run_already_active`), or a cluster check (`cluster not ready (<check>)`, see [preflight](#preflight)) |
+| `4` | run-level preflight failure: another run being active (`run_already_active`), or a cluster check (`cluster not ready (<check>)`, see [preflight](#preflight)), the run's missing service account among them (`installation`) |
 | `5` | internal or unexpected orchestrator error |
 | `130` | you pressed Ctrl-C |
 
@@ -886,8 +921,9 @@ Three objects, in this order:
 They live in a namespace derived from the test type — `dokimi-iperf2` — shared
 by every run of that type rather than created per run, which would need cluster-level
 permission on every invocation and make cleanup wait on namespace deletion.
-A run never creates the namespace: `deploy/rbac.yaml` does, once, so
-submitting needs only namespaced permissions.
+A run never creates the namespace: `deploy/rbac.yaml` does, once, applied by an
+administrator or by the first submit, so submitting after that needs only namespaced
+permissions.
 
 If a later step of the submission fails — the Job is refused, say — what it created is
 deleted again, each object by name and uid after its labels are re-checked. That is different from a

@@ -114,11 +114,8 @@ without them ([Usage](usage.md#choosing-the-images-a-run-deploys)). It also name
 cluster `test-env` (`DOKIMI_CLUSTER`), the name every result from it is labelled with. Run
 it again after changing the code, to rebuild what the cluster runs.
 
-Create the namespaces and grant the run's Job what it needs, once:
-
-```console
-$ kubectl apply -f deploy/rbac.yaml
-```
+The first submit creates the namespaces and grants the run's Job what it needs, from
+`deploy/rbac.yaml`: the test environment's kubeconfig is a cluster administrator's.
 
 The example names `worker-01` and `worker-02`, which this cluster does not have.
 `test-env.sh nodes` prints the names it does have, so point a copy of the example at two of
@@ -137,7 +134,7 @@ Check the plan without creating anything, then submit:
 
 ```console
 $ uv run dokimi submit kind-pair.yaml --dry-run --kubeconfig .test-env/kubeconfig > /dev/null
-$ uv run dokimi submit kind-pair.yaml --service-account dokimi
+$ uv run dokimi submit kind-pair.yaml
 ```
 
 The first command resolves both nodes read-only and prints the plan. The second runs it, in
@@ -148,8 +145,8 @@ doesn't. Robot's report and the run's record come back into `results/<run-id>/`.
 and cannot tell you, below.
 
 Worth trying once, to see the errors a first run can hit: point the definition at
-`dokimi-control-plane` (tainted), `kubectl cordon` a worker, or leave off
-`--service-account`. Each fails with a message that names its fix.
+`dokimi-control-plane` (tainted), `kubectl cordon` a worker, or name an account that doesn't
+exist with `--service-account`. Each fails with a message that names its fix.
 
 **What this cluster can and cannot tell you.** Its nodes share one machine's network stack, so
 traffic between them is bounded by host CPU and memory bandwidth rather than by a NIC or a real
@@ -182,7 +179,7 @@ src/dokimi/
     cli/            local CLI entry point
 robot/              Robot resources and a thin adapter over the core library
 images/             Dockerfiles
-deploy/             what an administrator applies once per cluster (RBAC)
+deploy/             what each cluster needs once (RBAC): the first submit applies it, or an administrator does
 test-env/           the multi-node test environment: kind and k3d profiles, check, CI
 exporters/          per-test-type exporters
 tests/              the test suite
