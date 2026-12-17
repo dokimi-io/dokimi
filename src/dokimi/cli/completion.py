@@ -2,13 +2,17 @@
 
 The scripts are generated from the CLI's own parser, so a command or flag added there is
 completed without anyone editing a script, and a test loads each script in its shell to
-keep it that way. They are static: they complete commands, flags, fixed values and files
-from the shell alone, with no Python start-up on each tab press, and nothing that only a
-cluster knows, such as run ids.
+keep it that way. Almost everything they offer comes from the shell alone, with no Python
+start-up on each tab press: commands, flags, fixed and suggested values, files, kubeconfig
+contexts (from ``kubectl``, if it is installed) and the cluster names in ``$DOKIMI_CLUSTER``
+and in the run records under ``./results``. Run ids are the one exception: the ones worth
+offering are in the cluster, so for those the scripts ask ``dokimi __complete``
+(:mod:`dokimi.cli.suggestions`), which answers within a second or not at all.
 
 Every option that takes a value needs a decision on what to offer for it, made here once:
-files, directories, definitions, image components, or nothing. An option nobody decided
-for is refused when the script is generated, so it can't ship offering the wrong thing.
+files, directories, definitions, image components, suggestions, contexts, cluster names,
+run ids, or nothing. An option nobody decided for is refused when the script is generated,
+so it can't ship offering the wrong thing.
 """
 
 from __future__ import annotations
@@ -18,7 +22,12 @@ import enum
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+from dokimi.cluster_name import CLUSTER_ENV_VAR
+from dokimi.k8s.namespaces import namespace_for
+from dokimi.model import DEFAULT_RESULTS_DIRECTORY, TestType
+from dokimi.results import RUN_RECORD
 from dokimi.run_images import COMPONENTS
+from dokimi.service_account import DEFAULT_SERVICE_ACCOUNT
 
 __all__ = ["SHELLS", "Argument", "Command", "UnclassifiedArgument", "commands", "script"]
 
@@ -30,15 +39,29 @@ class Values(enum.Enum):
     """What a value is completed with."""
 
     NONE = "none"
-    """Something only the user or the cluster knows: nothing is offered, not even files."""
+    """Something only the user knows: nothing is offered, not even files."""
     CHOICES = "choices"
+    SUGGESTED = "suggested"
+    """The likely values, such as the default; any other is as good."""
     FILE = "file"
     DIRECTORY = "directory"
     DEFINITION = "definition"
     """A test definition: ``.yaml``, ``.yml`` or ``.robot`` files, and directories."""
     IMAGE = "image"
     """``--image``'s ``COMPONENT=``, with the reference left to the user."""
+    CONTEXT = "context"
+    """The contexts in the kubeconfig the command line names, or else the default one."""
+    CLUSTER = "cluster"
+    """The name in ``$DOKIMI_CLUSTER``, and those the runs under ``./results`` used."""
+    RUN_ID = "run-id"
+    """The runs the command can act on, from ``dokimi __complete``."""
 
+
+#: Positional arguments completed with something, by ``dest``. Only the positional: the
+#: run id ``submit --run-id`` takes is a new one, which nothing can suggest.
+_POSITIONAL = {
+    "run_id": Values.RUN_ID,
+}
 
 #: Values completed with something, by the argument's ``dest``.
 _COMPLETED = {
@@ -46,17 +69,21 @@ _COMPLETED = {
     "kubeconfig": Values.FILE,
     "results_directory": Values.DIRECTORY,
     "images": Values.IMAGE,
+    "context": Values.CONTEXT,
+    "cluster_name": Values.CLUSTER,
 }
 
-#: Values only the user or the cluster knows. Offering files for them would be wrong.
+#: Values with likely answers to suggest, by ``dest``. Anything else may be typed instead.
+_SUGGESTED: dict[str, tuple[str, ...]] = {
+    "namespace": tuple(namespace_for(test_type.value) for test_type in TestType),
+    "service_account": (DEFAULT_SERVICE_ACCOUNT,),
+    "older_than": ("1h", "24h", "168h"),
+}
+
+#: Values only the user knows. Offering files for them would be wrong.
 _FREE = frozenset(
     {
         "run_id",
-        "namespace",
-        "context",
-        "service_account",
-        "older_than",
-        "cluster_name",
         "image_override",
         "port",
     }
@@ -64,6 +91,15 @@ _FREE = frozenset(
 
 #: Definition files, by suffix.
 _DEFINITION_SUFFIXES = ("yaml", "yml", "robot")
+
+#: The run records the cluster names are read from, relative to where the shell is.
+_RUN_RECORDS = f"{DEFAULT_RESULTS_DIRECTORY}/*/{RUN_RECORD}"
+
+#: Prints the cluster each run record names. ``run.json`` is indented by two, so this
+#: matches the run's own ``cluster`` and not the one nested under ``configuration``, with
+#: or without a comma after it. A cluster name is lowercase letters, digits and hyphens,
+#: so it needs no JSON unescaping. Basic regular expressions, for BSD sed as well as GNU.
+_CLUSTER_SED = """sed -n 's/^  "cluster": "\\([a-z0-9-]*\\)",\\{0,1\\}$/\\1/p'"""
 
 
 class UnclassifiedArgument(LookupError):
@@ -81,6 +117,7 @@ class Argument:
     takes_value: bool
     values: Values
     choices: tuple[str, ...] = ()
+    suggestions: tuple[str, ...] = ()
     repeatable: bool = False
     optional: bool = False
     """For a positional argument: it may be left out."""
@@ -141,19 +178,25 @@ def _arguments(parser: argparse.ArgumentParser) -> tuple[Argument, ...]:
 def _argument(action: argparse.Action) -> Argument:
     takes_value = action.nargs != 0
     choices = tuple(str(choice) for choice in action.choices or ())
+    suggestions: tuple[str, ...] = ()
     if not takes_value:
         values = Values.NONE
     elif choices:
         values = Values.CHOICES
+    elif not action.option_strings and action.dest in _POSITIONAL:
+        values = _POSITIONAL[action.dest]
     elif action.dest in _COMPLETED:
         values = _COMPLETED[action.dest]
+    elif action.dest in _SUGGESTED:
+        values = Values.SUGGESTED
+        suggestions = _SUGGESTED[action.dest]
     elif action.dest in _FREE:
         values = Values.NONE
     else:
         flag = action.option_strings[-1] if action.option_strings else action.dest
         raise UnclassifiedArgument(
             f"{flag} takes a value, and shell completion doesn't know what to offer for it. "
-            f"Add {action.dest!r} to _COMPLETED or _FREE in {__name__}."
+            f"Add {action.dest!r} to _COMPLETED, _SUGGESTED or _FREE in {__name__}."
         )
     name = action.metavar if isinstance(action.metavar, str) else action.dest
     return Argument(
@@ -163,6 +206,7 @@ def _argument(action: argparse.Action) -> Argument:
         takes_value=takes_value,
         values=values,
         choices=choices,
+        suggestions=suggestions,
         repeatable=isinstance(action, argparse._AppendAction),
         optional=not action.option_strings and action.nargs == "?",
         ends_command=isinstance(action, argparse._HelpAction | argparse._VersionAction),
@@ -177,6 +221,20 @@ def _one_line(text: str | None) -> str:
 
 def _image_prefixes() -> tuple[str, ...]:
     return tuple(f"{component}=" for component in sorted(COMPONENTS))
+
+
+def _substitute(template: str, **more: str) -> str:
+    """*template*, with what every script fills in, and *more*, in place of ``__NAME__``."""
+    values = {
+        "__IMAGES__": " ".join(_image_prefixes()),
+        "__RUN_RECORDS__": _RUN_RECORDS,
+        "__CLUSTER_ENV_VAR__": CLUSTER_ENV_VAR,
+        "__CLUSTER_SED__": _CLUSTER_SED,
+        **more,
+    }
+    for name, value in values.items():
+        template = template.replace(name, value)
+    return template
 
 
 # --- bash -----------------------------------------------------------------------------
@@ -240,6 +298,68 @@ _dokimi_images() {
     return 0
 }
 
+# The value the line so far gives any of the options named, as `--option value` or
+# `--option=value`, with a leading ~ expanded. Nothing if it gives none.
+_dokimi_option() {
+    local i j name
+    for ((i = 1; i < COMP_CWORD - 1; i++)); do
+        for name in "$@"; do
+            if [[ "${COMP_WORDS[i]}" == "$name" ]]; then
+                j=$((i + 1))
+                if [[ "${COMP_WORDS[j]}" == "=" ]]; then
+                    j=$((j + 1))
+                fi
+                if ((j < COMP_CWORD)); then
+                    printf '%s\\n' "${COMP_WORDS[j]/#\\~/$HOME}"
+                fi
+                return 0
+            fi
+        done
+    done
+}
+
+_dokimi_contexts() {
+    local kubeconfig
+    type kubectl >/dev/null 2>&1 || return 0
+    kubeconfig="$(_dokimi_option --kubeconfig)"
+    _dokimi_words "$(
+        kubectl config get-contexts -o name ${kubeconfig:+--kubeconfig="$kubeconfig"} 2>/dev/null
+    )"
+}
+
+_dokimi_clusters() {
+    local record records=()
+    for record in __RUN_RECORDS__; do
+        if [[ -f "$record" ]]; then
+            records+=("$record")
+        fi
+    done
+    _dokimi_words "${__CLUSTER_ENV_VAR__-} $(
+        if ((${#records[@]})); then
+            __CLUSTER_SED__ "${records[@]}" | sort -u
+        fi
+    )"
+}
+
+# Asks dokimi, which looks in the cluster the line so far names. Newest first, where bash
+# can keep an order: 4.4 and newer.
+_dokimi_run_ids() {
+    local options=() value
+    value="$(_dokimi_option --namespace -n)"
+    [[ -n "$value" ]] && options+=(--namespace "$value")
+    value="$(_dokimi_option --kubeconfig)"
+    [[ -n "$value" ]] && options+=(--kubeconfig "$value")
+    value="$(_dokimi_option --context)"
+    [[ -n "$value" ]] && options+=(--context "$value")
+    _dokimi_words "$(
+        dokimi __complete run-ids "$command" ${options[@]+"${options[@]}"} 2>/dev/null
+    )"
+    if type compopt >/dev/null 2>&1; then
+        compopt -o nosort 2>/dev/null
+    fi
+    return 0
+}
+
 _dokimi() {
     local cur="${COMP_WORDS[COMP_CWORD]}" prev="" command="" i
     if ((COMP_CWORD > 0)); then
@@ -283,9 +403,7 @@ def _bash(commands: Sequence[Command]) -> str:
     globs = "\n".join(
         f"        compgen -f -X '!*.{suffix}' -- \"$cur\"" for suffix in _DEFINITION_SUFFIXES
     )
-    head = _BASH_HEAD.replace("__DEFINITION_GLOBS__", globs).replace(
-        "__IMAGES__", " ".join(_image_prefixes())
-    )
+    head = _substitute(_BASH_HEAD, __DEFINITION_GLOBS__=globs)
     program, *listed = commands
     cases = [_bash_case('""', program, " ".join(command.name for command in listed))]
     cases.extend(_bash_case(command.name, command) for command in listed)
@@ -331,10 +449,14 @@ def _bash_reply(argument: Argument | None) -> str:
     return {
         Values.NONE: "",
         Values.CHOICES: f'_dokimi_words "{" ".join(argument.choices)}"',
+        Values.SUGGESTED: f'_dokimi_words "{" ".join(argument.suggestions)}"',
         Values.FILE: "_dokimi_files",
         Values.DIRECTORY: "_dokimi_directories",
         Values.DEFINITION: "_dokimi_definitions",
         Values.IMAGE: "_dokimi_images",
+        Values.CONTEXT: "_dokimi_contexts",
+        Values.CLUSTER: "_dokimi_clusters",
+        Values.RUN_ID: "_dokimi_run_ids",
     }[argument.values]
 
 
@@ -347,6 +469,56 @@ def _bash_reply(argument: Argument | None) -> str:
 _ZSH_TAIL = """\
 _dokimi_images() {
   compadd -S '' -- __IMAGES__
+}
+
+# The value the line so far gives any of the options named, unquoted and with a leading ~
+# expanded. Nothing if it gives none. As `--option value` only: the specs above don't
+# take `--option=value` either.
+_dokimi_option() {
+  local i name
+  for ((i = 1; i < CURRENT - 1; i++)); do
+    for name in "$@"; do
+      if [[ $words[i] == $name ]]; then
+        print -r -- ${${(Q)words[i + 1]}/#\\~/$HOME}
+        return
+      fi
+    done
+  done
+}
+
+_dokimi_contexts() {
+  local kubeconfig
+  local -a contexts
+  (( $+commands[kubectl] )) || return 1
+  kubeconfig=$(_dokimi_option --kubeconfig)
+  contexts=(${(f)"$(
+    kubectl config get-contexts -o name ${kubeconfig:+--kubeconfig=$kubeconfig} 2>/dev/null
+  )"})
+  compadd -- $contexts
+}
+
+_dokimi_clusters() {
+  local -a records clusters
+  records=(__RUN_RECORDS__(N.))
+  clusters=(${__CLUSTER_ENV_VAR__:+$__CLUSTER_ENV_VAR__})
+  if (( $#records )); then
+    clusters+=(${(f)"$(__CLUSTER_SED__ $records)"})
+  fi
+  compadd -- ${(u)clusters}
+}
+
+# Asks dokimi, which looks in the cluster the line so far names. Newest first.
+_dokimi_run_ids() {
+  local -a options ids
+  local value
+  value=$(_dokimi_option --namespace -n)
+  [[ -n $value ]] && options+=(--namespace $value)
+  value=$(_dokimi_option --kubeconfig)
+  [[ -n $value ]] && options+=(--kubeconfig $value)
+  value=$(_dokimi_option --context)
+  [[ -n $value ]] && options+=(--context $value)
+  ids=(${(f)"$(dokimi __complete run-ids $words[1] $options 2>/dev/null)"})
+  compadd -V run-ids -- $ids
 }
 
 if [ "$funcstack[1]" = "_dokimi" ]; then
@@ -401,17 +573,21 @@ def _zsh(commands: Sequence[Command]) -> str:
         "}",
         "",
     ]
-    return "\n".join(lines) + "\n" + _ZSH_TAIL.replace("__IMAGES__", " ".join(_image_prefixes()))
+    return "\n".join(lines) + "\n" + _substitute(_ZSH_TAIL)
 
 
 def _zsh_spec(argument: Argument) -> str:
     action = {
         Values.NONE: " ",
         Values.CHOICES: f"({' '.join(argument.choices)})",
+        Values.SUGGESTED: f"({' '.join(argument.suggestions)})",
         Values.FILE: "_files",
         Values.DIRECTORY: "_files -/",
         Values.DEFINITION: f'_files -g "*.({"|".join(_DEFINITION_SUFFIXES)})(-.)"',
         Values.IMAGE: "_dokimi_images",
+        Values.CONTEXT: "_dokimi_contexts",
+        Values.CLUSTER: "_dokimi_clusters",
+        Values.RUN_ID: "_dokimi_run_ids",
     }[argument.values]
     if not argument.flags:
         colons = "::" if argument.optional else ":"
@@ -446,7 +622,7 @@ def _zsh_quote(text: str) -> str:
 # for everything else). Definitions have a function of their own: fish's
 # `__fish_complete_suffix` puts matching files first, but offers every other file too.
 
-_FISH_DEFINITIONS = """\
+_FISH_FUNCTIONS = """\
 function __dokimi_definitions
     # The word as typed, unescaped, so that `with\\ sp` finds "with space.yaml".
     set -l token (commandline -ct | string unescape)
@@ -457,6 +633,68 @@ function __dokimi_definitions
             printf '%s\\n' $path
         end
     end
+end
+
+# The value the line so far gives any of the options named, as `--option value` or
+# `--option=value`, with a leading ~ expanded. Nothing if it gives none.
+function __dokimi_option
+    set -l words (commandline -opc)
+    set -l count (count $words)
+    for i in (seq 2 $count)
+        for name in $argv
+            set -l value
+            if test "x$words[$i]" = "x$name"
+                test $i -lt $count; or return
+                set value $words[(math $i + 1)]
+            else if string match -q -- "$name=*" $words[$i]
+                set value (string replace -- "$name=" '' $words[$i])
+            else
+                continue
+            end
+            # Never an empty list: `string` would read stdin instead.
+            test -n "$value"; and string replace -r -- '^~' $HOME $value
+            return
+        end
+    end
+end
+
+function __dokimi_contexts
+    command -q kubectl; or return
+    set -l kubeconfig (__dokimi_option --kubeconfig)
+    if test -n "$kubeconfig"
+        kubectl config get-contexts -o name --kubeconfig=$kubeconfig 2>/dev/null
+    else
+        kubectl config get-contexts -o name 2>/dev/null
+    end
+end
+
+function __dokimi_clusters
+    if test -n "$__CLUSTER_ENV_VAR__"
+        echo $__CLUSTER_ENV_VAR__
+    end
+    set -l records __RUN_RECORDS__
+    if set -q records[1]
+        __CLUSTER_SED__ $records | sort -u
+    end
+end
+
+# Asks dokimi, which looks in the cluster the line so far names. Newest first.
+function __dokimi_run_ids
+    set -l command
+    for word in (commandline -opc)[2..-1]
+        if not string match -q -- '-*' $word
+            set command $word
+            break
+        end
+    end
+    set -l options
+    set -l value (__dokimi_option --namespace -n)
+    test -n "$value"; and set -a options --namespace $value
+    set value (__dokimi_option --kubeconfig)
+    test -n "$value"; and set -a options --kubeconfig $value
+    set value (__dokimi_option --context)
+    test -n "$value"; and set -a options --context $value
+    dokimi __complete run-ids $command $options 2>/dev/null
 end
 """
 
@@ -469,7 +707,7 @@ def _fish(commands: Sequence[Command]) -> str:
         "#   dokimi completion fish | source",
         "# or save it as ~/.config/fish/completions/dokimi.fish.",
         "",
-        _FISH_DEFINITIONS.replace("__SUFFIXES__", "|".join(_DEFINITION_SUFFIXES)),
+        _substitute(_FISH_FUNCTIONS, __SUFFIXES__="|".join(_DEFINITION_SUFFIXES)),
         "complete -c dokimi -f",
     ]
     for argument in program.flags:
@@ -503,10 +741,14 @@ def _fish_values(argument: Argument) -> str:
     return {
         Values.NONE: " -x",
         Values.CHOICES: f" -x -a {_fish_quote(' '.join(argument.choices))}",
+        Values.SUGGESTED: f" -x -a {_fish_quote(' '.join(argument.suggestions))}",
         Values.FILE: " -r -F",
         Values.DIRECTORY: " -x -a '(__fish_complete_directories (commandline -ct))'",
         Values.DEFINITION: " -x -a '(__dokimi_definitions)'",
         Values.IMAGE: f" -x -a {_fish_quote(' '.join(_image_prefixes()))}",
+        Values.CONTEXT: " -x -a '(__dokimi_contexts)'",
+        Values.CLUSTER: " -x -a '(__dokimi_clusters)'",
+        Values.RUN_ID: " -k -x -a '(__dokimi_run_ids)'",
     }[argument.values]
 
 

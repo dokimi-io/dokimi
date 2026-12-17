@@ -32,6 +32,13 @@ still change an interface, and its entry here says so.
   the cluster already ran and what earlier runs left behind, each marked as used or not,
   everything the run created, and, written once cleanup is done, what it left. So a run that
   kept its evidence lists exactly what it kept.
+- **Tab completion offers run ids, contexts and cluster names.** `attach`, `prometheus` and
+  `cleanup` complete the runs they can act on, from the cluster and namespace the command line
+  names and from `./results`; `--context` completes your kubeconfig's contexts, `--cluster` the
+  name in `$DOKIMI_CLUSTER` and the clusters of earlier runs, and `--namespace`,
+  `--service-account` and `--older-than` suggest their usual values. A run id costs at most a
+  second waiting for the cluster, and an unreachable one means no suggestions, never an error.
+  Load the script again, or save it again, to get this.
 
 ## 0.1.0 — 2026-11-25
 

@@ -22,7 +22,7 @@ from typing import NoReturn
 
 from dokimi import __version__
 from dokimi.cleanup import Retention
-from dokimi.cli import completion
+from dokimi.cli import completion, suggestions
 from dokimi.cli.commands import (
     Console,
     attach,
@@ -241,8 +241,8 @@ def build_parser() -> argparse.ArgumentParser:
         "completion",
         help="print a shell completion script for bash, zsh or fish",
         description=(
-            "Print a script that completes dokimi's commands, flags, fixed values and files "
-            "in your shell. Load it in the current shell with "
+            "Print a script that completes dokimi's commands, flags, values, files and run "
+            "ids in your shell. Load it in the current shell with "
             "'eval \"$(dokimi completion bash)\"', 'source <(dokimi completion zsh)' or "
             "'dokimi completion fish | source'. To load it in every new shell, save it where "
             "your shell looks for completions; the usage guide says where."
@@ -268,6 +268,13 @@ def build_parser() -> argparse.ArgumentParser:
         choices=[retention.value for retention in Retention],
         default=Retention.ON_FAILURE.value,
     )
+
+    # Not for people either: what the completion scripts run for the run ids they offer.
+    # Unlisted for the same reason as `execute`, so it isn't completed itself.
+    complete_parser = commands.add_parser("__complete")
+    complete_parser.add_argument("what", choices=suggestions.KINDS)
+    complete_parser.add_argument("for_command", metavar="command")
+    _add_cluster_arguments(complete_parser)
 
     return parser
 
@@ -465,6 +472,15 @@ def _dispatch(console: Console, args: argparse.Namespace) -> int:
         return show_image(console, image_override=args.image_override, images=args.images)
     if args.command == "completion":
         console.out.write(completion.script(args.shell, build_parser()))
+        return ExitCode.PASS
+    if args.command == "__complete":
+        for run_id in suggestions.run_ids(
+            args.for_command,
+            namespace=args.namespace,
+            kubeconfig=args.kubeconfig,
+            context=args.context,
+        ):
+            console.say(run_id)
         return ExitCode.PASS
     if args.command == "execute":
         return execute(
