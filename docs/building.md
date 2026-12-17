@@ -112,12 +112,12 @@ environment validates orchestration and not measurement.
 `.github/workflows/iperf2-pins.yml` builds the `iperf2` image weekly without a cache. `iperf`
 is pinned to its exact Alpine revision, and Alpine keeps only the newest one, so the pin stops
 resolving when Alpine ships the next. Every other build can still pass from a cached layer;
-this one opens an issue, or updates the open one, until the pin is moved. `python3` is pinned
-to its minor version only, so its revisions don't break the build.
+this one opens an issue, or updates the open one, until the pin is moved, one for each branch.
+`python3` is pinned to its minor version only, so its revisions don't break the build.
 
-The weekly run of `test-env.yml` covers both `main`, the current release, and `dev`, the next
-one. GitHub starts a schedule on the default branch only, which is `main`. So the scheduled run
-on `main` has one more job, which starts the same workflow on `dev` with
+The weekly runs of `test-env.yml` and `iperf2-pins.yml` cover both `main`, the current release,
+and `dev`, the next one. GitHub starts a schedule on the default branch only, which is `main`.
+So each scheduled run on `main` has one more job, which starts the same workflow on `dev` with
 `gh workflow run --ref dev`: that run uses `dev`'s version of the workflow, against `dev`'s code.
 For the schedule to fire, the workflow file has to be on `main`, so a change to a scheduled
 workflow is cherry-picked there, and a new scheduled workflow only runs once it is on `main`.
