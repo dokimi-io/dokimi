@@ -77,6 +77,13 @@ class _Parser(argparse.ArgumentParser):
         self.exit(ExitCode.CONFIG_ERROR, f"{self.prog}: error: {message}\n")
 
 
+def _version() -> str:
+    """dokimi's version, and the definition format's: the current one, and any older it reads."""
+    text = f"dokimi {__version__}\ntest definitions: {versions.CURRENT}"
+    older = versions.SUPPORTED[:-1]
+    return f"{text} (also reads {', '.join(older)})" if older else text
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(
         prog="dokimi",
@@ -88,11 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
         "-V",
         action="version",
         # The definition format's version is its own, so it is shown on its own line.
-        version=(
-            f"dokimi {__version__}\n"
-            f"test definitions: {versions.CURRENT} "
-            f"(also reads {', '.join(versions.SUPPORTED[:-1])})"
-        ),
+        version=_version(),
     )
     commands = parser.add_subparsers(dest="command", metavar="<command>")
 

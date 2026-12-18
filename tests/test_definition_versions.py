@@ -405,6 +405,44 @@ def test_a_date_stays_the_text_it_was_written_as() -> None:
     assert parse_yaml(source).name == "2026-12-05"
 
 
+def test_plain_values_are_read_as_yaml_1_2_reads_them() -> None:
+    # YAML 1.1, PyYAML's own, reads on/yes as true and 1:30 as 90; an editor reads 1.2.
+    definition = parse_yaml(
+        _with_metadata("    on: yes\n    off: no\n", "    window: 1:30\n").replace(
+            "threshold: 950", "threshold: 0950"
+        )
+    )
+
+    assert dict(definition.labels) == {"on": "yes", "off": "no"}
+    assert dict(definition.annotations) == {"window": "1:30"}
+    assert definition.criteria[0].threshold == 950
+
+
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [
+        (
+            "123",
+            "line 6: the key 123 in metadata.labels is read as a number, and keys are text: "
+            "quote it, as '123'",
+        ),
+        ("true", "the key true in metadata.labels is read as true or false"),
+        ("null", "the key null in metadata.labels is read as empty"),
+    ],
+)
+def test_a_key_that_is_not_text_says_to_quote_it(key: str, expected: str) -> None:
+    assert expected in _problem(_with_metadata(f"    {key}: netops\n"))
+    assert parse_yaml(_with_metadata(f"    '{key}': netops\n")).labels == {key: "netops"}
+
+
+def test_what_dokimi_writes_reads_back_as_the_same_text() -> None:
+    # Text that either YAML version would read as something else is written quoted.
+    labels = {"on": "yes", "a": "1e3", "b": "0o17", "c": "0950", "d": "true"}
+    definition = replace(parse_yaml(V1ALPHA2), labels=labels)
+
+    assert parse_yaml(render_yaml(definition)) == definition
+
+
 def test_a_file_may_hold_several_definitions_in_order() -> None:
     second = V1ALPHA2.replace("protocol: udp", "protocol: tcp").replace("-udp\n", "-tcp\n")
 
@@ -478,12 +516,52 @@ def test_labels_and_annotations_are_read_in_their_order() -> None:
         ("", "    note: '#1'\n", "metadata.annotations.note: '#1' is not an annotation value"),
         ("", "    note: a {b}\n", "is not an annotation value"),
         ("", "    note: a  b\n", "is not an annotation value"),
+        ("", "    note: a \\ b\n", "is not an annotation value"),
+        ("", "    note: a }\n", "is not an annotation value"),
     ],
 )
 def test_a_label_or_annotation_kubernetes_or_the_suite_cant_take_is_refused(
     labels: str, annotations: str, expected: str
 ) -> None:
     assert expected in _problem(_with_metadata(labels, annotations))
+
+
+def test_an_annotation_may_hold_a_hash_and_a_pipe() -> None:
+    # Robot reads neither in a value: # only starts a comment at the start of a cell, and |
+    # only separates cells in the pipe-separated format.
+    definition = parse_yaml(
+        _with_metadata(
+            "",
+            "    see: 'see #12'\n    link: https://x/issues/5#issuecomment-1\n    either: a | b\n",
+        )
+    )
+
+    assert dict(definition.annotations) == {
+        "see": "see #12",
+        "link": "https://x/issues/5#issuecomment-1",
+        "either": "a | b",
+    }
+    assert parse_yaml(render_yaml(definition)) == definition
+
+
+@pytest.mark.requires_robot
+def test_a_hash_and_a_pipe_reach_the_suite_as_written() -> None:
+    from robot.api import TestSuite  # noqa: PLC0415 - only with Robot installed
+
+    annotations = {"see": "see #12", "either": "a | b # c"}
+    definition = replace(parse_yaml(V1ALPHA2), annotations=annotations)
+    suite = render_robot(definition)
+
+    assert parse_robot(suite) == definition
+    metadata = TestSuite.from_string(suite).metadata
+    assert metadata["annotation:see"] == "see #12"
+    assert metadata["annotation:either"] == "a | b # c"
+
+
+def test_a_definition_can_be_hashed() -> None:
+    definition = parse_yaml(_with_metadata("    team: netops\n", "    ticket: NET-1\n"))
+
+    assert definition in {definition}
 
 
 @pytest.mark.parametrize(

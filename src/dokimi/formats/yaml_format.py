@@ -35,7 +35,7 @@ from typing import Any
 import yaml
 
 from dokimi.formats import versions
-from dokimi.formats.yaml_documents import load_documents
+from dokimi.formats.yaml_documents import CORE_RESOLVERS, load_documents
 from dokimi.model import (
     DEFAULT_RESULTS_DIRECTORY,
     Bandwidth,
@@ -212,6 +212,10 @@ def _represent_decimal(dumper: yaml.SafeDumper, value: Decimal) -> yaml.ScalarNo
 
 
 _Dumper.add_representer(Decimal, _represent_decimal)
+# The dumper quotes a text that YAML 1.1 would read as something else, such as 'on'. It
+# quotes one that YAML 1.2 would too, such as '1e3', since that is how dokimi reads it back.
+for _tag, _pattern, _first in CORE_RESOLVERS:
+    _Dumper.add_implicit_resolver(_tag, _pattern, _first)
 
 
 def _criterion(entry: object, index: int) -> Criterion:

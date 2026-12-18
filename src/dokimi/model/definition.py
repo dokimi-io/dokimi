@@ -194,9 +194,10 @@ class TestDefinition:
 
     #: What the definition says about itself, carried into the suite and the run's result
     #: files and changing nothing a run does (:mod:`dokimi.model.metadata`). In the order
-    #: written, which equality ignores.
-    labels: Mapping[str, str] = field(default_factory=dict)
-    annotations: Mapping[str, str] = field(default_factory=dict)
+    #: written, which equality ignores. Left out of the hash, since a dict has none, so a
+    #: definition can still be a set member or a cache key.
+    labels: Mapping[str, str] = field(default_factory=dict, hash=False)
+    annotations: Mapping[str, str] = field(default_factory=dict, hash=False)
 
     def __post_init__(self) -> None:
         _check_text("name", self.name, _NAME_PUNCTUATION)

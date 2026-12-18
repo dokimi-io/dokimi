@@ -33,7 +33,11 @@ still change an interface, and its entry here says so.
 - **A YAML definition is checked against a published JSON Schema,** and every problem names
   its field, such as `spec.test.duraton`, all of them at once.
 - **A key written twice in a YAML definition is an error** that names the key and both lines,
-  instead of the last one silently winning. A date stays the text it was written as.
+  instead of the last one silently winning.
+- **A YAML definition is read as YAML 1.2,** as editors read it: `on`, `off`, `yes` and `no`
+  stay text instead of becoming booleans, `1:30` stays text instead of becoming a number, and
+  a date stays the text it was written as. A key that isn't text, such as `123`, is an error
+  that says to quote it.
 
 **Added**
 

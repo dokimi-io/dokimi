@@ -1428,6 +1428,18 @@ def test_version_names_the_test_definition_format_too(
     )
 
 
+def test_version_names_no_older_format_when_it_reads_none(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dokimi.formats import versions  # noqa: PLC0415
+
+    monkeypatch.setattr(versions, "SUPPORTED", versions.SUPPORTED[-1:])
+    with pytest.raises(SystemExit):
+        main(["--version"])
+
+    assert capsys.readouterr().out.splitlines()[1] == "test definitions: dokimi.io/v1alpha2"
+
+
 # -- the run's artifacts, back through its log ----------------------------------------
 
 

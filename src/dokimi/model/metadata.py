@@ -13,11 +13,13 @@ and ``.``, starting and ending with a letter or digit.
 as a name.
 
 **An annotation's value** is free text within what the rendered suite carries verbatim:
-letters, digits, single spaces and ``-_.:/()+,=?&@!*;'"<>[]~%``, starting with a letter or
-digit, or empty. It is an allow-list for the reason :mod:`dokimi.model.definition` gives:
-every value is written into a ``.robot`` suite, where ``#``, ``\\``, ``{``, ``|`` and two
-spaces in a row all mean something, and a value that needs escaping is not one a URL or a
-ticket needs to have.
+letters, digits, single spaces and ``-_.:/()+,=?&@!*;'"<>[]~%#|``, starting with a letter
+or digit, or empty. It is an allow-list for the reason :mod:`dokimi.model.definition` gives:
+every value is written into a ``.robot`` suite, where ``\\``, ``{``, ``}`` and two spaces in
+a row all mean something, and a value that needs escaping is not one a URL or a ticket needs
+to have. ``#`` starts a comment only at the start of a cell, which a value can't, and ``|``
+separates cells only in the pipe-separated format, which dokimi doesn't write, so both arrive
+as written.
 
 The patterns here are the published JSON Schema's too, and a test holds the two to each
 other, so a value one accepts the other can't refuse.
@@ -51,7 +53,7 @@ LABEL_VALUE = rf"^({_NAME})?$"
 #: Escaped only where a character class needs it: editors compile this as an ECMA-262
 #: regular expression with the `u` flag, where escaping anything else, `"` included, is
 #: a syntax error.
-_ANNOTATION_PUNCTUATION = r"""\-_.:/()+,=?&@!*;'"<>\[\]~%"""
+_ANNOTATION_PUNCTUATION = r"""\-_.:/()+,=?&@!*;'"<>\[\]~%#|"""
 #: An annotation's value: no space at either end, and never two in a row.
 ANNOTATION_VALUE = (
     rf"^(?!.*  )([A-Za-z0-9]([A-Za-z0-9 {_ANNOTATION_PUNCTUATION}]*"
@@ -83,7 +85,7 @@ def check_annotations(annotations: Mapping[str, str]) -> None:
             raise ConfigError(
                 f"annotation {key!r} has the value {value!r}, which can't be carried into the "
                 "suite that runs: use letters, digits, single spaces and "
-                "-_.:/()+,=?&@!*;'\"<>[]~%, starting with a letter or digit"
+                "-_.:/()+,=?&@!*;'\"<>[]~%#|, starting with a letter or digit"
             )
 
 
