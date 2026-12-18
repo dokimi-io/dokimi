@@ -1,32 +1,37 @@
-apiVersion: dokimi.io/v1alpha1
+apiVersion: dokimi.io/v1alpha2
 kind: NetworkTest
 
 metadata:
   name: worker-01-to-worker-02-udp
+  labels:
+    team: netops
+  annotations:
+    ticket: NET-1234
 
-placement:
-  mode: explicit
-  source: worker-01
-  target: worker-02
+spec:
+  placement:
+    mode: explicit
+    source: worker-01
+    target: worker-02
 
-test:
-  type: iperf2
-  protocol: udp
-  duration: 30s
-  targetBandwidth: 1G
+  test:
+    type: iperf2
+    protocol: udp
+    duration: 30s
+    targetBandwidth: 1G
 
-monitoring:
-  mode: managed
+  monitoring:
+    mode: managed
 
-validation:
-  - metric: throughput
-    comparison: atLeast
-    threshold: 950
-    unit: megabits per second
-  - metric: packetLoss
-    comparison: atMost
-    threshold: 0
-    unit: percent
+  validation:
+    - metric: throughput
+      comparison: atLeast
+      threshold: 950
+      unit: megabits per second
+    - metric: packetLoss
+      comparison: atMost
+      threshold: 0
+      unit: percent
 
-results:
-  directory: ./results
+  results:
+    directory: ./results

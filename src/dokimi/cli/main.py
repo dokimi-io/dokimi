@@ -38,6 +38,7 @@ from dokimi.cli.commands import (
 from dokimi.cli.exit_codes import ExitCode
 from dokimi.cluster_name import CLUSTER_ENV_VAR
 from dokimi.execution import RobotRunError
+from dokimi.formats import versions
 from dokimi.images import ImageResolutionError
 from dokimi.k8s.cluster import ClusterError
 from dokimi.k8s.exclusivity import RunExclusivityError
@@ -76,6 +77,13 @@ class _Parser(argparse.ArgumentParser):
         self.exit(ExitCode.CONFIG_ERROR, f"{self.prog}: error: {message}\n")
 
 
+def _version() -> str:
+    """dokimi's version, and the definition format's: the current one, and any older it reads."""
+    text = f"dokimi {__version__}\ntest definitions: {versions.CURRENT}"
+    older = versions.SUPPORTED[:-1]
+    return f"{text} (also reads {', '.join(older)})" if older else text
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(
         prog="dokimi",
@@ -86,19 +94,29 @@ def build_parser() -> argparse.ArgumentParser:
         "--version",
         "-V",
         action="version",
-        version=f"dokimi {__version__}",
+        # The definition format's version is its own, so it is shown on its own line.
+        version=_version(),
     )
     commands = parser.add_subparsers(dest="command", metavar="<command>")
 
     validate_parser = commands.add_parser(
         "validate",
         help="check a test definition without contacting a cluster",
+        description=(
+            "Check every test definition in a file, without contacting a cluster, and say "
+            "what each one tests. A YAML file may hold several, one per document."
+        ),
     )
     validate_parser.add_argument("definition", type=Path, help="a .yaml or .robot test definition")
 
     convert_parser = commands.add_parser(
         "convert",
         help="print a test definition in the other format, without contacting a cluster",
+        description=(
+            "Print a test definition in the other format, or in the current version of the "
+            "same one. A YAML file with several definitions converts to YAML with as many "
+            "documents, or, with --output-directory, to a file for each."
+        ),
     )
     convert_parser.add_argument("definition", type=Path, help="a .yaml or .robot test definition")
     convert_parser.add_argument(
@@ -106,6 +124,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("robot", "yaml"),
         default="robot",
         help="the format to print; robot (the default) is exactly the suite a run executes",
+    )
+    convert_parser.add_argument(
+        "--output-directory",
+        type=Path,
+        help="write a file for each definition into this directory instead of printing, "
+        "named after the definition's file, and never over an existing file",
     )
 
     submit_parser = commands.add_parser(
@@ -400,7 +424,9 @@ def _dispatch(console: Console, args: argparse.Namespace) -> int:
     if args.command == "validate":
         return validate(console, path=args.definition)
     if args.command == "convert":
-        return convert(console, path=args.definition, to=args.to)
+        return convert(
+            console, path=args.definition, to=args.to, output_directory=args.output_directory
+        )
     if args.command == "submit":
         return submit_run(
             console,

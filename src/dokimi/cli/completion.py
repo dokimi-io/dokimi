@@ -45,6 +45,7 @@ _COMPLETED = {
     "definition": Values.DEFINITION,
     "kubeconfig": Values.FILE,
     "results_directory": Values.DIRECTORY,
+    "output_directory": Values.DIRECTORY,
     "images": Values.IMAGE,
 }
 

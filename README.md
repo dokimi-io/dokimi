@@ -219,39 +219,52 @@ drifting renderer.
 ### YAML
 
 ```yaml
-apiVersion: dokimi.io/v1alpha1
+apiVersion: dokimi.io/v1alpha2
 kind: NetworkTest
 
 metadata:
   name: worker-01-to-worker-02-udp
+  labels:
+    team: netops
+  annotations:
+    ticket: NET-1234
 
-placement:
-  mode: explicit
-  source: worker-01
-  target: worker-02
+spec:
+  placement:
+    mode: explicit
+    source: worker-01
+    target: worker-02
 
-test:
-  type: iperf2
-  protocol: udp
-  duration: 30s
-  targetBandwidth: 1G
+  test:
+    type: iperf2
+    protocol: udp
+    duration: 30s
+    targetBandwidth: 1G
 
-monitoring:
-  mode: managed
+  monitoring:
+    mode: managed
 
-validation:
-  - metric: throughput
-    comparison: atLeast
-    threshold: 950
-    unit: megabits per second
-  - metric: packetLoss
-    comparison: atMost
-    threshold: 0
-    unit: percent
+  validation:
+    - metric: throughput
+      comparison: atLeast
+      threshold: 950
+      unit: megabits per second
+    - metric: packetLoss
+      comparison: atMost
+      threshold: 0
+      unit: percent
 
-results:
-  directory: ./results
+  results:
+    directory: ./results
 ```
+
+`apiVersion` is the version of the format, not of dokimi, and a [JSON Schema](docs/usage.md#the-schema)
+is published for each, so an editor can check a definition as you write it. An unknown field
+is refused, never ignored, and so is a key written twice. dokimi still reads definitions
+written for 0.1, `dokimi.io/v1alpha1`, and runs them as if written in the current version.
+`labels` and `annotations` change nothing a run does: they are kept with its results. A file
+may hold several definitions, one per document; a run runs one. The
+[usage guide](docs/usage.md#test-definitions) has the details.
 
 ### Robot
 
@@ -262,6 +275,9 @@ library.
 ```robot
 *** Settings ***
 Documentation       worker-01-to-worker-02-udp
+Metadata            apiVersion           dokimi.io/v1alpha2
+Metadata            label:team           netops
+Metadata            annotation:ticket    NET-1234
 Resource            resources/Dokimi.resource
 
 *** Variables ***
@@ -540,7 +556,8 @@ triggers the same retain-on-failure treatment as a failed run, and makes the run
 
 ## Interfaces
 
-All public interfaces are versioned `v1alpha1`.
+All public interfaces are versioned `v1alpha1`, apart from the test definition format, which is
+at `dokimi.io/v1alpha2` and reads `v1alpha1` too.
 
 ### Test type
 

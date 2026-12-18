@@ -1,5 +1,8 @@
 *** Settings ***
 Documentation       worker-01-to-worker-02-udp
+Metadata            apiVersion           dokimi.io/v1alpha2
+Metadata            label:team           netops
+Metadata            annotation:ticket    NET-1234
 Resource            resources/Dokimi.resource
 
 *** Variables ***

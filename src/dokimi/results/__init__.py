@@ -10,9 +10,9 @@ the value the verdict was computed from.
 
 * ``tests.csv`` / ``tests.jsonl``: one record per planned test, with the run's and the
   test's identity, the parameters that shape the measurement, every result metric in its
-  base unit, and how the test ended: ``pass``, ``fail`` or ``error`` with its category. A
-  test that failed or errored has its record too, since a file of successes only is a
-  biased one.
+  base unit, how the test ended: ``pass``, ``fail`` or ``error`` with its category, and the
+  definition's labels and annotations. A test that failed or errored has its record too,
+  since a file of successes only is a biased one.
 * ``assertions.csv`` / ``assertions.jsonl``: one record per criterion and pair, passing or
   not: the criterion as written and as fields, the measured value in the criterion's own
   unit, exactly as its evaluation had it, and the outcome.
@@ -93,6 +93,9 @@ TEST_COLUMNS: tuple[str, ...] = (
     "measurement_direction",
     "history_captured",
     *METRIC_COLUMNS,
+    # The definition's, as written: an object in JSONL, its JSON text in a CSV cell.
+    "labels",
+    "annotations",
 )
 
 ASSERTION_COLUMNS: tuple[str, ...] = (
@@ -174,6 +177,8 @@ def records_for_tests(
         for column in METRIC_COLUMNS:
             value = None if measurement is None else measurement.values.get(f"dokimi_{column}")
             record[column] = _finite(value)
+        record["labels"] = dict(definition.labels)
+        record["annotations"] = dict(definition.annotations)
         records.append(record)
     return records
 
@@ -305,9 +310,12 @@ def _number(value: Decimal) -> int | float:
 
 
 def _cell(value: Any) -> str:
-    """A CSV cell: empty for none, ``true``/``false``, and a float's shortest exact form."""
+    """A CSV cell: empty for none, ``true``/``false``, a float's shortest exact form, and a
+    mapping as its JSON text, which a reader of the cell can parse back."""
     if value is None:
         return ""
+    if isinstance(value, Mapping):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, float):

@@ -25,13 +25,34 @@ still change an interface, and its entry here says so.
   one, which Alpine drops when it ships the next. `iperf` stays pinned exactly, since its
   output is what the exporter parses. A release's image is still fixed by its digest, and
   its SBOM lists the packages it resolved.
+- **Test definitions are versioned: `apiVersion: dokimi.io/v1alpha2`, with everything to test
+  under `spec`.** dokimi still reads 0.1's definitions, `dokimi.io/v1alpha1`, and runs them
+  exactly as before; `dokimi convert --to yaml` prints one in the new version. A `.robot`
+  suite says its version as `Metadata    apiVersion    dokimi.io/v1alpha2`, and one without
+  it is read as 0.1's. `dokimi --version` shows the format's version on a line of its own.
+- **A YAML definition is checked against a published JSON Schema,** and every problem names
+  its field, such as `spec.test.duraton`, all of them at once.
+- **A key written twice in a YAML definition is an error** that names the key and both lines,
+  instead of the last one silently winning.
+- **A YAML definition is read as YAML 1.2,** as editors read it: `on`, `off`, `yes` and `no`
+  stay text instead of becoming booleans, `1:30` stays text instead of becoming a number, and
+  a date stays the text it was written as. A key that isn't text, such as `123`, is an error
+  that says to quote it.
 
 **Added**
 
+- **`metadata.labels` and `metadata.annotations`,** in YAML and, as `Metadata    label:<key>`
+  and `Metadata    annotation:<key>`, in Robot. They change nothing a run does, and are kept
+  with its results: in `tests.csv` and `tests.jsonl`, as two new last columns, and in
+  `run.json`.
+- **A YAML file may hold several definitions,** one per document. `validate` checks them all,
+  and `convert` converts them all, to a file each with the new `--output-directory`. `submit`
+  and `preflight` run one definition and refuse a file with several.
 - **`diagnostics.json` says what a run found, added and left** in its new `footprint`: what
   the cluster already ran and what earlier runs left behind, each marked as used or not,
   everything the run created, and, written once cleanup is done, what it left. So a run that
   kept its evidence lists exactly what it kept.
+- dokimi depends on `jsonschema`.
 
 ## 0.1.0 — 2026-11-25
 
